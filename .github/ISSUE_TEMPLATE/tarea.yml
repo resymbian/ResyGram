@@ -1,0 +1,49 @@
+name: Tarea
+description: Algo que hay que hacer, sin que sea un bug ni una mejora concreta
+title: "[tarea] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        La prioridad y la categoría de aquí abajo son las que colocan la tarea
+        arriba o abajo en el
+        [Resymbian Roadmap](https://github.com/orgs/resymbian/projects/1).
+
+  - type: textarea
+    id: descripcion
+    attributes:
+      label: Descripción
+      description: Qué hay que hacer y por qué.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: prioridad
+    attributes:
+      label: Prioridad
+      options:
+        - Urgente
+        - Alta
+        - Media
+        - Baja
+    validations:
+      required: true
+
+  - type: dropdown
+    id: categoria
+    attributes:
+      label: Categoria
+      options:
+        - Bug
+        - Mejora
+        - No clasificado
+    validations:
+      required: true
+
+  - type: textarea
+    id: notas
+    attributes:
+      label: Notas
+      description: Enlaces, capturas del E51, ideas de implementación.
+    validations:
+      required: false
