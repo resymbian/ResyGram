@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.14
+
+### Added
+- Mute or unmute the selected chat directly from the chat-list menu, without opening it.
+
 ## 0.2.13
 
 ### Added

@@ -328,6 +328,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
     private final Command cmdChatInfo = new Command("Chat info", Command.SCREEN, 3);
     private final Command cmdMuteChat = new Command("Mute chat", Command.SCREEN, 7);
     private final Command cmdUnmuteChat = new Command("Unmute chat", Command.SCREEN, 7);
+    private final Command cmdToggleMuteChat = new Command("Mute/unmute chat", Command.SCREEN, 7);
     private final Command cmdMembers = new Command("Members", Command.SCREEN, 1);
     private final Command cmdRemoved = new Command("Removed", Command.SCREEN, 2);
     private final Command cmdInviteUser = new Command("Invite user", Command.SCREEN, 2);
@@ -1785,6 +1786,16 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         {
             setSelectedDialogPinned(c == cmdPin);
         }
+        else if (c == cmdToggleMuteChat
+                && (d == dialogList || d == folderDialogScreen))
+        {
+            DialogListScreen list = (DialogListScreen) d;
+            Peer peer = list.selectedPeer();
+            if (peer != null)
+            {
+                setPeerMuted(peer, !isPeerMuted(peer));
+            }
+        }
         else if (c == cmdArchive || c == cmdUnarchive)
         {
             setSelectedDialogArchived(c == cmdArchive);
@@ -2240,6 +2251,10 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
                         ? cmdUnarchive : cmdArchive;
             }
             Peer selectedPeer = ((DialogListScreen) source).selectedPeer();
+            if (selectedPeer != null)
+            {
+                actions[count++] = cmdToggleMuteChat;
+            }
             actions[count++] = selectedPeer != null
                     && (selectedPeer.kind == Peer.CHAT
                             || selectedPeer.kind == Peer.CHANNEL)
@@ -3433,6 +3448,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             dialogList.addCommand(cmdMoreDialogs);
             dialogList.addCommand(cmdTopOfList);
             dialogList.addCommand(cmdFindChat);
+            dialogList.addCommand(cmdToggleMuteChat);
             dialogList.addCommand(cmdChatInfo);
             dialogList.addCommand(cmdJoinByLink);
             dialogList.addCommand(cmdFilter);
@@ -3454,7 +3470,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             dialogList.setCommandListener(this);
             dialogList.setSoftKeys(cmdOpen, new Command[] {
                 cmdBack, cmdRefresh, cmdMoreDialogs, cmdTopOfList,
-                cmdFindChat, cmdChatInfo, cmdJoinByLink, cmdFilter,
+                cmdFindChat, cmdChatInfo, cmdToggleMuteChat, cmdJoinByLink, cmdFilter,
                 cmdClearFilter, cmdPin, cmdUnpin, cmdArchive, cmdUnarchive,
                 cmdFolders, cmdSaved, cmdMyProfile, cmdSettings,
                 cmdCleanVideos, cmdOutbox, cmdReconnect, cmdDiag, cmdCrashLog,
