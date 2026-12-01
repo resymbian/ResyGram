@@ -326,6 +326,8 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
     private final Command cmdEditProfile = new Command("Edit profile", Command.SCREEN, 1);
     private final Command cmdSaveProfile = new Command("Save", Command.SCREEN, 1);
     private final Command cmdChatInfo = new Command("Chat info", Command.SCREEN, 3);
+    private final Command cmdMuteChat = new Command("Mute chat", Command.SCREEN, 7);
+    private final Command cmdUnmuteChat = new Command("Unmute chat", Command.SCREEN, 7);
     private final Command cmdMembers = new Command("Members", Command.SCREEN, 1);
     private final Command cmdRemoved = new Command("Removed", Command.SCREEN, 2);
     private final Command cmdInviteUser = new Command("Invite user", Command.SCREEN, 2);
@@ -519,6 +521,14 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
 
     private Dialog[] dialogs = new Dialog[0];
     private Peer openPeer;
+
+    /**
+     * Comma-separated {@code kind:id} peers muted locally, persisted in the
+     * same RMS store as the other UI settings. Kept as a string instead of a
+     * Hashtable because a handset has a few dozen chats at most and this
+     * avoids another collection on the heap.
+     */
+    private String mutedPeers = "";
 
     /**
      * The thread half of the open transcript, or null for the peer's own
@@ -1225,6 +1235,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             connectionConfig = new ConnectionConfig();
             appSettings = new AppSettings();
             appSettings.load(store);
+            loadMutedPeers();
             configureLogging();
             connectionDiagnostics = new ConnectionDiagnostics();
             telegram = new Telegram(new MidpLinkFactory(), new Rng(), store,
@@ -1895,6 +1906,16 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         else if (c == cmdMyProfile)
         {
             showProfile(telegram.peers().self(), dialogList);
+        }
+        else if ((c == cmdMuteChat || c == cmdUnmuteChat) && d == chatScreen)
+        {
+            if (openPeer != null)
+            {
+                boolean mute = c == cmdMuteChat;
+                setPeerMuted(openPeer, mute);
+                applyChatSoftKeys(chatScreen, openPeer);
+                chatScreen.setStatus(mute ? "chat muted" : "chat unmuted");
+            }
         }
         else if (c == cmdChatInfo)
         {
@@ -7381,6 +7402,24 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         }
     }
 
+    /**
+     * Install the chat menu, including the mute entry that matches the local
+     * state. Called again after toggling so the label flips immediately.
+     */
+    private void applyChatSoftKeys(ChatScreen screen, Peer peer)
+    {
+        Command primary = peer.kind == Peer.CHANNEL ? cmdBack : cmdWrite;
+        screen.setSoftKeys(primary, new Command[]
+        {
+            cmdBack, cmdWrite, cmdReply, cmdForward, cmdOpenMedia, cmdSendPhoto,
+            cmdSendFile, cmdCleanVideos, cmdReactions, cmdViewFullText, cmdEntityActions,
+            cmdEditMessage, cmdOpenComments, cmdRevealSpoiler, cmdPoll,
+            cmdDeleteMessage, cmdFindMessages, cmdOlder, cmdJumpLatest,
+            cmdFirstUnread, cmdMarkAllRead, isPeerMuted(peer) ? cmdUnmuteChat : cmdMuteChat,
+            cmdChatInfo, cmdProfile, cmdRefresh, cmdOutbox, cmdReconnect, cmdLog
+        });
+    }
+
     private ChatScreen createChatScreen(Peer peer)
     {
         final ChatScreen screen = new ChatScreen(currentTheme());
@@ -7417,16 +7456,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         // Back, and Write stays available in the menu for the channels whose
         // permissions do allow posting.
         screen.setFullscreen(true);
-        Command primary = peer.kind == Peer.CHANNEL ? cmdBack : cmdWrite;
-        screen.setSoftKeys(primary, new Command[]
-        {
-            cmdBack, cmdWrite, cmdReply, cmdForward, cmdOpenMedia, cmdSendPhoto,
-            cmdSendFile, cmdCleanVideos, cmdReactions, cmdViewFullText, cmdEntityActions,
-            cmdEditMessage, cmdOpenComments, cmdRevealSpoiler, cmdPoll,
-            cmdDeleteMessage, cmdFindMessages, cmdOlder, cmdJumpLatest,
-            cmdFirstUnread, cmdMarkAllRead, cmdChatInfo, cmdProfile,
-            cmdRefresh, cmdOutbox, cmdReconnect, cmdLog
-        });
+        applyChatSoftKeys(screen, peer);
         screen.setCommandListener(this);
         screen.setTouchContextListener(touchContextListener);
         screen.setActivationListener(new ChatScreen.ActivationListener()
@@ -8502,6 +8532,69 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
      * handed to Notifier, which owns the socket and its own thread: this runs on
      * the display thread.
      */
+    private void loadMutedPeers()
+    {
+        String value = store == null ? null : store.loadString("ui.muted");
+        mutedPeers = value == null ? "" : value;
+    }
+
+    private static String mutedPeerKey(Peer peer)
+    {
+        return peer == null ? "" : (peer.kind + ":" + peer.id);
+    }
+
+    private boolean isPeerMuted(Peer peer)
+    {
+        String key = mutedPeerKey(peer);
+        return key.length() > 0
+                && ("," + mutedPeers + ",").indexOf("," + key + ",") >= 0;
+    }
+
+    /**
+     * Add or remove one peer from the local mute list and persist it at once.
+     * A muted chat produces no NotiHelper note, whether it is in the
+     * foreground or in the background.
+     */
+    private void setPeerMuted(Peer peer, boolean muted)
+    {
+        if (peer == null) { return; }
+        String key = mutedPeerKey(peer);
+        String list = mutedPeers == null ? "" : mutedPeers;
+
+        if (muted)
+        {
+            if (isPeerMuted(peer)) { return; }
+            list = list.length() == 0 ? key : list + "," + key;
+        }
+        else if (list.equals(key))
+        {
+            list = "";
+        }
+        else if (list.startsWith(key + ","))
+        {
+            list = list.substring(key.length() + 1);
+        }
+        else
+        {
+            int at = list.indexOf("," + key);
+            if (at >= 0)
+            {
+                int end = at + 1 + key.length();
+                list = list.substring(0, at)
+                        + (end < list.length() ? list.substring(end) : "");
+            }
+        }
+
+        mutedPeers = list;
+        if (store != null) { store.saveString("ui.muted", list); }
+    }
+
+    private Dialog dialogFor(Peer peer)
+    {
+        int at = findDialog(peer);
+        return at < 0 ? null : dialogs[at];
+    }
+
     private void notifyNewMessages(Message[] messages)
     {
         if (messages == null || messages.length == 0
@@ -8512,6 +8605,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         String title = null;
         String first = null;
         int count = 0;
+        long now = System.currentTimeMillis() / 1000L;
         for (int i = 0; i < messages.length; i++)
         {
             Message message = messages[i];
@@ -8519,6 +8613,9 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             {
                 continue;
             }
+            if (isPeerMuted(message.peer)) { continue; }
+            Dialog dialog = dialogFor(message.peer);
+            if (dialog != null && dialog.muteUntil > now) { continue; }
             if (chatScreen != null && display.getCurrent() == chatScreen
                     && belongsToOpenThread(message))
             {

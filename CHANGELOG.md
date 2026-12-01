@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.13
+
+### Added
+- Mute or unmute a chat from the conversation menu. Muted chats send no NotiHelper notifications, and the choice survives a restart.
+
 ## 0.2.12
 
 ### Added
