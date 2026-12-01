@@ -331,6 +331,8 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
     private final Command cmdMuteMentionsChat =
             new Command("Mute except mentions", Command.SCREEN, 7);
     private final Command cmdToggleMuteChat = new Command("Mute/unmute chat", Command.SCREEN, 7);
+    private final Command cmdMuteAllChat =
+            new Command("Mute all messages", Command.SCREEN, 7);
     private final Command cmdMembers = new Command("Members", Command.SCREEN, 1);
     private final Command cmdRemoved = new Command("Removed", Command.SCREEN, 2);
     private final Command cmdInviteUser = new Command("Invite user", Command.SCREEN, 2);
@@ -1790,23 +1792,36 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         {
             setSelectedDialogPinned(c == cmdPin);
         }
-        else if (c == cmdToggleMuteChat
+        else if ((c == cmdToggleMuteChat || c == cmdMuteChat
+                || c == cmdUnmuteChat || c == cmdMuteAllChat
+                || c == cmdMuteMentionsChat)
                 && (d == dialogList || d == folderDialogScreen))
         {
             DialogListScreen list = (DialogListScreen) d;
             Peer peer = list.selectedPeer();
             if (peer != null)
             {
-                setPeerMuted(peer, !isPeerMuted(peer));
-            }
-        }
-        else if (c == cmdMuteMentionsChat
-                && (d == dialogList || d == folderDialogScreen))
-        {
-            Peer peer = ((DialogListScreen) d).selectedPeer();
-            if (peer != null)
-            {
-                setPeerMutedExceptMentions(peer);
+                if (c == cmdMuteMentionsChat)
+                {
+                    setPeerMutedExceptMentions(peer);
+                }
+                else if (c == cmdMuteAllChat)
+                {
+                    setPeerMuted(peer, true);
+                }
+                else if (c == cmdUnmuteChat)
+                {
+                    setPeerMuted(peer, false);
+                }
+                else
+                {
+                    setPeerMuted(peer, !isPeerMuted(peer));
+                }
+                // The menu label must change in place: the list is the only
+                // place where the muted state is otherwise invisible.
+                updateDialogActionCommands(list, list.selectedDialog(),
+                        d == folderDialogScreen
+                                && folderReadOnly(folderDialogState), true);
             }
         }
         else if (c == cmdArchive || c == cmdUnarchive)
@@ -2275,8 +2290,16 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             Peer selectedPeer = ((DialogListScreen) source).selectedPeer();
             if (selectedPeer != null)
             {
-                actions[count++] = cmdToggleMuteChat;
-                actions[count++] = cmdMuteMentionsChat;
+                if (isPeerMuted(selectedPeer))
+                {
+                    actions[count++] = cmdUnmuteChat;
+                }
+                else
+                {
+                    actions[count++] = cmdMuteChat;
+                }
+                actions[count++] = isPeerMutedMentions(selectedPeer)
+                        ? cmdMuteAllChat : cmdMuteMentionsChat;
             }
             actions[count++] = selectedPeer != null
                     && (selectedPeer.kind == Peer.CHAT
@@ -3471,8 +3494,10 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             dialogList.addCommand(cmdMoreDialogs);
             dialogList.addCommand(cmdTopOfList);
             dialogList.addCommand(cmdFindChat);
-            dialogList.addCommand(cmdToggleMuteChat);
+            dialogList.addCommand(cmdMuteChat);
+            dialogList.addCommand(cmdUnmuteChat);
             dialogList.addCommand(cmdMuteMentionsChat);
+            dialogList.addCommand(cmdMuteAllChat);
             dialogList.addCommand(cmdChatInfo);
             dialogList.addCommand(cmdJoinByLink);
             dialogList.addCommand(cmdFilter);
@@ -3492,16 +3517,8 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             dialogList.addCommand(cmdBack);
             dialogList.addCommand(cmdExit);
             dialogList.setCommandListener(this);
-            dialogList.setSoftKeys(cmdOpen, new Command[] {
-                cmdBack, cmdRefresh, cmdMoreDialogs, cmdTopOfList,
-                cmdFindChat, cmdChatInfo, cmdToggleMuteChat,
-                cmdMuteMentionsChat, cmdJoinByLink, cmdFilter,
-                cmdClearFilter, cmdPin, cmdUnpin, cmdArchive, cmdUnarchive,
-                cmdFolders, cmdSaved, cmdMyProfile, cmdSettings,
-                cmdCleanVideos, cmdOutbox, cmdReconnect, cmdDiag, cmdCrashLog,
-                cmdTestNotify, cmdLog, cmdLogOut, cmdLogOutEverywhere,
-                cmdExit
-            });
+            updateDialogActionCommands(dialogList, dialogList.selectedDialog(),
+                    false, true);
             dialogList.setTouchContextListener(touchContextListener);
             dialogList.setActivationListener(
                     new DialogListScreen.ActivationListener()
@@ -3513,7 +3530,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             {
                 public void onDialogSelectionChanged(Dialog value)
                 {
-                    updateDialogActionCommands(dialogList, value, false);
+                    updateDialogActionCommands(dialogList, value, false, true);
                 }
             });
             dialogList.setAvatarCache(avatarCache);
@@ -3547,7 +3564,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
                 dialogFilter.length() == 0 ? dialogsAbove : 0,
                 Math.max(dialogTotal, dialogsAbove + dialogs.length),
                 selectedPeer);
-        updateDialogActionCommands(dialogList, dialogList.selectedDialog(), false);
+        updateDialogActionCommands(dialogList, dialogList.selectedDialog(), false, true);
         if (navigation.root() != dialogList) { resetRoot(dialogList); }
         else if (navigation.current() == dialogList
                 && display.getCurrent() != dialogList)
@@ -4628,17 +4645,75 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         return dialogList == null ? null : dialogList.selectedDialog();
     }
 
+    /**
+     * Rebuild the Options menu for the focused chat.
+     *
+     * SoftKeyCanvas draws the array given to setSoftKeys, so addCommand and
+     * removeCommand do nothing on it: the menu has to be reassembled and
+     * installed again. The mute entry is the important one here - it shows
+     * "Unmute chat" for a muted chat and "Mute all messages" when the chat is
+     * only muted except for mentions, so the list itself reveals the state.
+     */
     private void updateDialogActionCommands(DialogListScreen screen,
-            Dialog selected, boolean shared)
+            Dialog selected, boolean shared, boolean full)
     {
         if (screen == null) { return; }
-        screen.removeCommand(cmdPin);
-        screen.removeCommand(cmdUnpin);
-        screen.removeCommand(cmdArchive);
-        screen.removeCommand(cmdUnarchive);
-        if (selected == null) { return; }
-        if (!shared) { screen.addCommand(selected.pinned ? cmdUnpin : cmdPin); }
-        screen.addCommand(selected.folderId == 1 ? cmdUnarchive : cmdArchive);
+        Peer peer = selected == null ? null : selected.peer;
+        java.util.Vector items = new java.util.Vector();
+        items.addElement(cmdBack);
+        items.addElement(cmdRefresh);
+        items.addElement(cmdMoreDialogs);
+        items.addElement(cmdTopOfList);
+        items.addElement(cmdFindChat);
+        if (full)
+        {
+            items.addElement(cmdChatInfo);
+        }
+        else
+        {
+            items.addElement(cmdProfile);
+        }
+        if (peer != null)
+        {
+            items.addElement(isPeerMuted(peer) ? cmdUnmuteChat : cmdMuteChat);
+            items.addElement(isPeerMutedMentions(peer)
+                    ? cmdMuteAllChat : cmdMuteMentionsChat);
+        }
+        if (full)
+        {
+            items.addElement(cmdJoinByLink);
+            items.addElement(cmdFilter);
+            if (dialogFilter.length() > 0) { items.addElement(cmdClearFilter); }
+        }
+        if (selected != null)
+        {
+            if (!shared) { items.addElement(selected.pinned ? cmdUnpin : cmdPin); }
+            items.addElement(selected.folderId == 1 ? cmdUnarchive : cmdArchive);
+        }
+        if (full)
+        {
+            items.addElement(cmdFolders);
+            items.addElement(cmdSaved);
+            items.addElement(cmdMyProfile);
+            items.addElement(cmdSettings);
+            items.addElement(cmdCleanVideos);
+            items.addElement(cmdOutbox);
+            items.addElement(cmdReconnect);
+            items.addElement(cmdDiag);
+            items.addElement(cmdCrashLog);
+            items.addElement(cmdTestNotify);
+            items.addElement(cmdLog);
+            items.addElement(cmdLogOut);
+            items.addElement(cmdLogOutEverywhere);
+            items.addElement(cmdExit);
+        }
+        else
+        {
+            items.addElement(cmdLog);
+        }
+        Command[] menu = new Command[items.size()];
+        items.copyInto(menu);
+        screen.setSoftKeys(cmdOpen, menu);
     }
 
     private static Dialog[] filterDialogs(Dialog[] source, String filter)
@@ -4952,11 +5027,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         screen.addCommand(cmdChatInfo);
         screen.addCommand(cmdBack);
         screen.setCommandListener(this);
-        screen.setSoftKeys(cmdOpen, new Command[] {
-            cmdBack, cmdRefresh, cmdMoreDialogs, cmdTopOfList, cmdFindChat,
-            cmdProfile, cmdChatInfo, cmdPin, cmdUnpin, cmdArchive,
-            cmdUnarchive, cmdLog
-        });
+        updateDialogActionCommands(screen, screen.selectedDialog(), false, false);
         screen.setTouchContextListener(touchContextListener);
         screen.setAvatarCache(avatarCache);
         screen.setActivationListener(new DialogListScreen.ActivationListener()
@@ -4968,7 +5039,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             public void onDialogSelectionChanged(Dialog value)
             {
                 updateDialogActionCommands(screen, value,
-                        folderReadOnly(folderDialogState));
+                        folderReadOnly(folderDialogState), false);
             }
         });
         screen.setViewportListener(new DialogListScreen.ViewportListener()
@@ -5105,7 +5176,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
                 Math.max(state.total, state.above + state.dialogs.length), selected);
         boolean shared = folderReadOnly(state);
         updateDialogActionCommands(folderDialogScreen,
-                folderDialogScreen.selectedDialog(), shared);
+                folderDialogScreen.selectedDialog(), shared, false);
         loadVisibleAvatars();
     }
 

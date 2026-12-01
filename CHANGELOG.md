@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.16
+
+### Added
+- The chat-list menu now shows the real mute state: a muted chat offers **Unmute chat**, and a chat muted except mentions offers **Mute all messages** instead of repeating the mute action.
+- The emoji atlas now covers every single-codepoint emoji in Unicode 16.0 (plus the existing 72 sequences), so far more messages render as sprites instead of fallback characters.
+
 ## 0.2.15
 
 ### Added
