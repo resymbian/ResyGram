@@ -1,24 +1,684 @@
 #!/bin/sh
-# Linux/macOS entry point for tools/build.ps1.
+# Linux/macOS build entry point. Native POSIX sh: no PowerShell required.
 #
-# There is deliberately no build logic here. build.ps1 is cross-platform, and a
-# second implementation of the same ~450 lines would drift from it within a
-# release - the version string, the ProGuard argument order and the exact
-# MIDlet-Jar-Size handling all have to stay in one place.
+# tools/build.ps1 remains the Windows path. Both implement the same pipeline
+# and consume the same config/proguard-*.pro files, so a flag documented for
+# one works for the other:
 #
 #   ./tools/build.sh -Target tg -Env production -Release
+#   ./tools/build.sh -Profile desktop
+#   ./tools/build.sh -Target probe
 #
-# Arguments are passed straight through, so every flag documented for build.ps1
-# works here unchanged.
+# Two profiles compile the same src/ tree:
+#
+#   device   javac -source 1.3 -target 1.1 against the CLDC/MIDP
+#            bootclasspath -> check-api.py -> ProGuard -microedition
+#            (preverify + shrink) -> dist/<target>.jar + .jad
+#
+#   desktop  plain JDK 8 build of src/ plus test/, so the crypto, TL and
+#            MTProto layers can be exercised - and pointed at a real Telegram
+#            DC - without an emulator or a handset.
+#
+# Output is deterministic (no timestamps are baked in).
 set -eu
 
-if ! command -v pwsh >/dev/null 2>&1; then
-    echo "pwsh (PowerShell 7) is required." >&2
-    echo "  Debian/Ubuntu: https://learn.microsoft.com/powershell/scripting/install/install-ubuntu" >&2
-    echo "  Fedora:        sudo dnf install powershell" >&2
-    echo "  Arch:          yay -S powershell-bin" >&2
-    echo "  macOS:         brew install --cask powershell" >&2
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/_env.sh"
+
+# -- options ----------------------------------------------------------------
+Target=probe
+BuildProfile=device
+Env=test
+Release=""
+SkipApiCheck=""
+Clean=""
+EmbedDevSecrets=""
+ArtifactName=""
+
+need_value() {
+    if [ $# -lt 2 ]; then
+        bad "$1 needs a value"
+        exit 1
+    fi
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -Target|--target|-target)   need_value "$@"; Target=$2; shift 2 ;;
+        -Profile|--profile|-profile) need_value "$@"; BuildProfile=$2; shift 2 ;;
+        -Env|--env|-env)            need_value "$@"; Env=$2; shift 2 ;;
+        -ArtifactName|--artifact-name|-artifactname) need_value "$@"; ArtifactName=$2; shift 2 ;;
+        -Release|--release|-release) Release=1; shift ;;
+        -SkipApiCheck|--skip-api-check|-skipapicheck) SkipApiCheck=1; shift ;;
+        -Clean|--clean|-clean) Clean=1; shift ;;
+        -EmbedDevSecrets|--embed-dev-secrets|-embeddevsecrets) EmbedDevSecrets=1; shift ;;
+        -h|--help)
+            sed -n '2,24p' "$0" | sed -e 's/^# \{0,1\}//'
+            exit 0 ;;
+        *)
+            bad "unknown argument: $1"
+            exit 1 ;;
+    esac
+done
+
+case "$Target" in
+    probe|tg) ;;
+    *) bad "-Target must be probe or tg (got $Target)"; exit 1 ;;
+esac
+case "$BuildProfile" in
+    device|desktop) ;;
+    *) bad "-Profile must be device or desktop (got $BuildProfile)"; exit 1 ;;
+esac
+case "$Env" in
+    test|production) ;;
+    *) bad "-Env must be test or production (got $Env)"; exit 1 ;;
+esac
+
+# Single source of truth for the released version. .github/workflows/build.yml
+# reads this line and refuses to publish if it disagrees with the git tag, so a
+# mistyped tag cannot ship a JAD whose MIDlet-Version is wrong.
+AppVersion="0.2.16"
+AppVendor="resymbian"
+
+if [ "$Target" = tg ]; then
+    MidletClass="tg.app.TgMidlet"
+    MidletName="ResyGram"
+else
+    MidletClass="tg.app.ProbeMidlet"
+    MidletName="ResyGram Probe"
+fi
+
+# MIDlet suite identity is Name plus Vendor, so the suffix makes a test build
+# install alongside a production one instead of overwriting it and inheriting
+# its record stores.
+if [ "$Env" = test ] && [ "$Target" != probe ]; then
+    MidletName="$MidletName (test)"
+fi
+
+if [ -z "$ArtifactName" ]; then
+    ArtifactName=$Target
+fi
+
+# A public-looking artifact name is what a release or RC is called. Nothing
+# beginning ResyGram- should ever carry the collector token or proxy secret.
+if [ -n "$EmbedDevSecrets" ]; then
+    case "$ArtifactName" in
+        [Rr][Ee][Ss][Yy][Gg][Rr][Aa][Mm]-*)
+            bad "-EmbedDevSecrets cannot be combined with a release artifact name ($ArtifactName)."
+            printf '         Those names are what gets published. Drop the flag, or build\n' >&2
+            printf '         under a local name for a handset session.\n' >&2
+            exit 1 ;;
+    esac
+fi
+
+if [ -z "$JDK8_HOME" ]; then
+    bad "JDK 8 not found."
+    printf '         JDK 9+ removed -source 1.3 / -target 1.1, which CLDC requires.\n' >&2
+    printf '         Install openjdk-8-jdk / temurin 8, or set JDK8_HOME.\n' >&2
     exit 1
 fi
 
-exec pwsh -NoProfile -File "$(dirname "$0")/build.ps1" "$@"
+python_cmd() {
+    for _n in python3 python; do
+        if command -v "$_n" >/dev/null 2>&1; then
+            if "$_n" --version 2>&1 | grep -q 'Python 3'; then
+                printf '%s\n' "$_n"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+java_sources() {
+    _out=$(mktemp)
+    for _p in "$@"; do
+        [ -d "$ROOT/$_p" ] || continue
+        find "$ROOT/$_p" -name '*.java' >> "$_out"
+    done
+    sort -o "$_out" "$_out"
+    printf '%s\n' "$_out"
+}
+
+# ==========================================================================
+# generated sources
+# ==========================================================================
+generate_sources() {
+    _bootmode=$1
+    _buildid=$2
+    _gen="$ROOT/generated/tg/app"
+    mkdir -p "$_gen"
+
+    cat > "$_gen/BuildInfo.java" <<EOF
+package tg.app;
+
+/** Generated by tools/build.sh - do not edit. */
+public final class BuildInfo
+{
+    public static final String VERSION  = "$AppVersion";
+    public static final String BUILD    = "$_buildid";
+    public static final String TARGET   = "$Target";
+    public static final String BOOTMODE = "$_bootmode";
+
+    /** "test" or "production" - which Telegram data centres this build talks to. */
+    public static final String ENV      = "$Env";
+
+    private BuildInfo() { }
+}
+EOF
+
+    load_telegram_secrets
+    _hash=$(java_escape "$TG_API_HASH")
+    _title=$(java_escape "$TG_TITLE")
+    _name=$(java_escape "$TG_NAME")
+    if [ "$TG_API_ID" -gt 0 ] && [ -n "$TG_API_HASH" ]; then
+        _configured=true
+    else
+        _configured=false
+    fi
+
+    cat > "$_gen/Secrets.java" <<EOF
+package tg.app;
+
+/**
+ * Generated by tools/build.sh from $TG_SOURCE - do not edit, do not commit.
+ *
+ * api_id / api_hash identify this application to Telegram. They are not
+ * cryptographic secrets - every third-party client necessarily ships them - but
+ * they are tied to a specific Telegram account, so the file they come from is
+ * gitignored, and so is this one.
+ */
+public final class Secrets
+{
+    public static final int    API_ID    = $TG_API_ID;
+    public static final String API_HASH  = "$_hash";
+    public static final String APP_TITLE = "$_title";
+    public static final String APP_NAME  = "$_name";
+
+    /** False when the build had no credentials; API-layer calls will fail. */
+    public static final boolean CONFIGURED = $_configured;
+
+    private Secrets() { }
+}
+EOF
+
+    if [ "$_configured" = true ]; then
+        ok "credentials from $TG_SOURCE: api_id=$TG_API_ID, api_hash $(digest "$TG_API_HASH")"
+    else
+        warn2 "no Telegram credentials found - API-layer calls will fail."
+        warn2 "put api_id / api_hash in secrets/telegram.yaml (see config/app.properties.example)"
+    fi
+
+    # Development report sink. Opt-in, and deliberately not "whatever is lying
+    # around in secrets/": a local build that silently absorbs the collector
+    # token produced a published release carrying it.
+    if [ -n "$EmbedDevSecrets" ]; then
+        load_dev_sink
+    else
+        SINK_HOST=""; SINK_HTTP_PORT=80; SINK_TCP_PORT=8443
+        SINK_TOKEN=""; SINK_DEVICE=""
+        SINK_SOURCE="no source (dev secrets not embedded)"
+    fi
+    if [ -n "$SINK_HOST" ] && [ -n "$SINK_TOKEN" ]; then
+        _sinkconfigured=true
+        _sinkbase="http://$SINK_HOST:$SINK_HTTP_PORT/r/$SINK_TOKEN"
+    else
+        _sinkconfigured=false
+        _sinkbase=""
+    fi
+
+    cat > "$_gen/DevSink.java" <<EOF
+package tg.app;
+
+/**
+ * Generated by tools/build.sh from $SINK_SOURCE - do not edit, do not commit.
+ *
+ * Where this build uploads diagnostic reports. Empty in any build that had no
+ * secrets/dev-sink.yaml, which is every public artifact: CONFIGURED is then
+ * false and the upload commands report "no sink configured" instead of
+ * dialling somewhere.
+ *
+ * Carries no Telegram material. The token authenticates the handset to a
+ * development collector and has nothing to do with the account.
+ */
+public final class DevSink
+{
+    /** POST target is HTTP_BASE + "/" + target + "/" + device. */
+    public static final String HTTP_BASE = "$(java_escape "$_sinkbase")";
+
+    public static final String TCP_HOST  = "$(java_escape "$SINK_HOST")";
+    public static final int    TCP_PORT  = $SINK_TCP_PORT;
+
+    /** First field of the TCP greeting line. */
+    public static final String TOKEN     = "$(java_escape "$SINK_TOKEN")";
+
+    /** Handset label the collector files reports under. */
+    public static final String DEVICE    = "$(java_escape "$SINK_DEVICE")";
+
+    public static final boolean CONFIGURED = $_sinkconfigured;
+
+    private DevSink() { }
+}
+EOF
+
+    if [ "$_sinkconfigured" = true ]; then
+        warn2 "EMBEDDED report sink from $SINK_SOURCE: device=$SINK_DEVICE, token $(digest "$SINK_TOKEN")"
+    elif [ -f "$ROOT/secrets/dev-sink.yaml" ] && [ -z "$EmbedDevSecrets" ]; then
+        ok "report sink present but NOT embedded (pass -EmbedDevSecrets to include it)."
+    else
+        ok "no report sink configured - upload commands will be inert."
+    fi
+
+    # Default MTProxy. Same treatment again: a tg://proxy link carries a secret
+    # and names private infrastructure.
+    if [ -n "$EmbedDevSecrets" ]; then
+        load_dev_proxy
+    else
+        PROXY_LINK=""; PROXY_SERVER=""
+        PROXY_SOURCE="no source (dev secrets not embedded)"
+    fi
+    if [ -n "$PROXY_LINK" ]; then _proxyconfigured=true; else _proxyconfigured=false; fi
+
+    cat > "$_gen/DevProxy.java" <<EOF
+package tg.app;
+
+/**
+ * Generated by tools/build.sh from $PROXY_SOURCE - do not edit, do not commit.
+ *
+ * Default MTProxy for this build, as a tg://proxy link. Empty in any build that
+ * had no secrets/proxy.yaml, which is every public artifact.
+ *
+ * Used only when the handset has no proxy stored yet. Anything entered in
+ * Settings wins and is what gets persisted, so this is a starting value and
+ * never an override.
+ */
+public final class DevProxy
+{
+    public static final String LINK = "$(java_escape "$PROXY_LINK")";
+
+    public static final boolean CONFIGURED = $_proxyconfigured;
+
+    private DevProxy() { }
+}
+EOF
+
+    if [ "$_proxyconfigured" = true ]; then
+        warn2 "EMBEDDED default MTProxy from $PROXY_SOURCE: $PROXY_SERVER, secret $(digest "$PROXY_LINK")"
+    elif [ -f "$ROOT/secrets/proxy.yaml" ] && [ -z "$EmbedDevSecrets" ]; then
+        ok "default MTProxy present but NOT embedded (pass -EmbedDevSecrets to include it)."
+    else
+        ok "no default MTProxy configured - enter one in Settings on the device."
+    fi
+}
+
+# ==========================================================================
+# JSR-75 compile-time stub
+# ==========================================================================
+# The boot classpath has CLDC and MIDP only; FileConnection is an optional
+# package and the handset is the only place it exists. Compiling FileStore
+# against a stub keeps the artifact free of it.
+write_jsr75_stub() {
+    [ -f "$JSR75_STUB" ] && return 0
+    mkdir -p "$ROOT/build/jsr75-stub-classes"
+    "$JDK8_JAVAC" -source 1.3 -target 1.1 -nowarn -encoding UTF-8 \
+        -d "$ROOT/build/jsr75-stub-classes" \
+        "$ROOT/third_party/jsr75-stub/FileConnection.java"
+    "$JDK8_JAR" cf "$JSR75_STUB" -C "$ROOT/build/jsr75-stub-classes" .
+}
+
+write_jsr75_stub
+
+# ==========================================================================
+# desktop profile
+# ==========================================================================
+if [ "$BuildProfile" = desktop ]; then
+    desktop="$ROOT/build/desktop"
+    if [ -n "$Clean" ]; then rm -rf "$desktop"; fi
+    mkdir -p "$desktop/classes" "$desktop/test-classes"
+
+    # Same bootclasspath as the device profile: tg.ui / tg.plat reference
+    # javax.microedition and must compile here too, even though the tests never
+    # instantiate them. The point is that this builds the *same* sources.
+    desktop_boot=$(device_boot_classpath)
+
+    step "desktop :: generated sources"
+    generate_sources "$(boot_classpath_mode)" "$(build_id)"
+
+    step "desktop :: compiling src/ + generated/ (source 1.3, same as device)"
+    src_list=$(java_sources src generated)
+    count=$(grep -c . "$src_list" || true)
+    if [ "${count:-0}" -eq 0 ]; then bad "no sources under src/"; exit 1; fi
+    "$JDK8_JAVAC" -source 1.3 -target 1.1 -nowarn \
+        -bootclasspath "$desktop_boot" \
+        -encoding UTF-8 -d "$desktop/classes" "@$src_list"
+    ok "$count file(s) -> build/desktop/classes"
+
+    test_list=$(java_sources test)
+    tcount=$(grep -c . "$test_list" || true)
+    if [ "${tcount:-0}" -gt 0 ]; then
+        step "desktop :: compiling test/ (source 1.6, desktop-only APIs allowed)"
+        # MIDP jars stay on the classpath; java.net and friends come from the
+        # default JDK 8 bootclasspath, which is what makes SeTransport possible.
+        "$JDK8_JAVAC" -source 1.6 -target 1.6 -nowarn \
+            -cp "$desktop/classes$PATHSEP$(microemu_jars)" \
+            -encoding UTF-8 -d "$desktop/test-classes" "@$test_list"
+        ok "$tcount file(s) -> build/desktop/test-classes"
+    else
+        warn2 "no sources under test/ yet"
+    fi
+
+    printf '\n'
+    printf '%sdesktop build OK.%s Run tests with:  ./tools/test.sh\n' "$C_OK" "$C_OFF"
+    exit 0
+fi
+
+# ==========================================================================
+# device profile
+# ==========================================================================
+build="$ROOT/build/device"
+classdir="$build/classes"
+preverdir="$build/preverified"
+dist="$ROOT/dist"
+
+if [ -n "$Clean" ]; then rm -rf "$build"; fi
+rm -rf "$classdir" "$preverdir"
+mkdir -p "$classdir" "$preverdir" "$dist"
+
+boot_cp=$(device_boot_classpath)
+boot_mode=$(boot_classpath_mode)
+buildid=$(build_id)
+
+printf '\ntarget=%s  env=%s  profile=device  bootclasspath=%s  build=%s\n' \
+    "$Target" "$Env" "$boot_mode" "$buildid"
+if [ "$Env" = test ] && [ "$Target" != probe ]; then
+    # Loud, because -Env defaults to test and a handset session almost always
+    # wants production.
+    warn2 "TEST data centres. Installs as \"$MidletName\" - it will NOT reach a real account."
+    warn2 "For a real handset session: -Env production"
+fi
+
+# -- 0. generated sources ---------------------------------------------------
+generate_sources "$boot_mode" "$buildid"
+
+# -- 1. compile -------------------------------------------------------------
+step "javac -source 1.3 -target 1.1"
+src_list=$(java_sources src generated)
+count=$(grep -c . "$src_list" || true)
+if [ "${count:-0}" -eq 0 ]; then bad "no sources under src/"; exit 1; fi
+
+if ! javac_out=$("$JDK8_JAVAC" -source 1.3 -target 1.1 \
+        -bootclasspath "$boot_cp" \
+        -encoding UTF-8 -d "$classdir" "@$src_list" 2>&1); then
+    printf '%s\n' "$javac_out"
+    bad "javac failed"
+    exit 1
+fi
+# The "source/target 1.x is obsolete" notes are expected and not interesting.
+printf '%s\n' "$javac_out" | grep -Ev 'is obsolete|Xlint:-options|^[0-9]+ warning' \
+    | grep -v '^[[:space:]]*$' | while IFS= read -r _line; do
+    warn2 "$_line"
+done
+ok "$count source file(s) compiled"
+
+# -- 2. CLDC subset enforcement --------------------------------------------
+if [ -z "$SkipApiCheck" ]; then
+    step "check-api.py (CLDC 1.1 / MIDP 2.0 subset)"
+    if [ "$boot_mode" = wtk ]; then
+        ok "javac already enforced the subset via the WTK bootclasspath; re-checking anyway"
+    fi
+    py=$(python_cmd) || py=""
+    if [ -z "$py" ]; then
+        bad "python 3 not found on PATH (looked for python3, then python)"
+        exit 1
+    fi
+    if ! "$py" "$ROOT/tools/check-api.py" "$classdir"; then
+        bad "API check failed"
+        exit 1
+    fi
+fi
+
+# -- 3. preverify + shrink --------------------------------------------------
+if [ -n "$Release" ]; then
+    pg_what="preverify + shrink + optimise + obfuscate"
+    pg_java=${JDK8_JAVA:-java}
+else
+    pg_what="preverify + shrink"
+    pg_java=${JDK8_JAVA:-java}
+fi
+step "ProGuard (-microedition: $pg_what)"
+if [ ! -f "$PROGUARD_JAR" ]; then
+    bad "proguard.jar missing - run bootstrap"
+    exit 1
+fi
+
+pg_args="-jar $PROGUARD_JAR @$ROOT/config/proguard-common.pro @$ROOT/config/proguard-$Target.pro"
+# -dontoptimize / -dontobfuscate are boolean: once ProGuard has seen them no
+# later option can undo them. So the release path omits the file rather than
+# trying to override it.
+if [ -z "$Release" ]; then
+    pg_args="$pg_args @$ROOT/config/proguard-debug.pro"
+fi
+pg_args="$pg_args -injars $classdir -outjars $preverdir"
+
+_oldifs=$IFS
+IFS="$PATHSEP"
+for _lib in $boot_cp; do
+    [ -n "$_lib" ] && pg_args="$pg_args -libraryjars $_lib"
+done
+IFS=$_oldifs
+if [ -n "$Release" ]; then
+    pg_args="$pg_args -optimizationpasses 3"
+fi
+
+# shellcheck disable=SC2086
+if ! pg_out=$("$pg_java" $pg_args 2>&1); then
+    printf '%s\n' "$pg_out"
+    bad "ProGuard failed"
+    exit 1
+fi
+kept=$(find "$preverdir" -name '*.class' | wc -l | tr -d ' ')
+ok "$kept class(es) preverified"
+
+# Optimization can introduce API calls that were absent from javac's output.
+# In particular code/simplification/object turns `new Integer(int)` into
+# Integer.valueOf(int), which exists in Java SE but not CLDC 1.1.
+if [ -z "$SkipApiCheck" ]; then
+    step "check-api.py on ProGuard output"
+    if ! "$py" "$ROOT/tools/check-api.py" "$preverdir"; then
+        bad "post-ProGuard API check failed"
+        exit 1
+    fi
+fi
+
+# Runtime PNGs and similar MIDP resources are not inputs to ProGuard. Copy them
+# into the preverified tree so the ordinary jar step packages them at root.
+if [ -d "$ROOT/res" ]; then
+    cp -R "$ROOT/res/." "$preverdir/"
+fi
+
+# Third-party licences travel with the code they cover. Both the Bouncy Castle
+# licence and Apache 2.0 require the notice to reach whoever receives the
+# binary, and the attribution in the source headers does not survive
+# compilation - a .class file carries no comments.
+#
+# Which ones apply is a property of the target, because each
+# config/proguard-<target>.pro keeps a different entry point and ProGuard
+# shrinks to what that entry point reaches.
+if [ "$Target" = tg ]; then
+    licences="noto-emoji bc pdfjs"
+else
+    licences="noto-emoji bc"
+fi
+
+copy_licence() {
+    case "$1" in
+        noto-emoji)
+            _src="$ROOT/third_party/noto-emoji/OFL.txt"
+            _dest="emoji-OFL.txt" ;;
+        bc)
+            _src="$ROOT/third_party/bc/LICENSE.html"
+            _dest="bouncycastle-LICENSE.html" ;;
+        pdfjs)
+            _src="$ROOT/third_party/pdfjs/LICENSE-APACHE-2.0.txt"
+            _dest="pdfjs-LICENSE-APACHE-2.0.txt" ;;
+    esac
+    if [ ! -f "$_src" ]; then
+        bad "missing licence text: $_src"
+        exit 1
+    fi
+    cp "$_src" "$preverdir/$_dest"
+}
+
+for _id in $licences; do
+    copy_licence "$_id"
+done
+ok "licences packaged: $licences"
+
+# Obfuscation renames classes, so this can only be checked on a readable build.
+# It catches the one failure that matters: code shipping without its licence.
+if [ -z "$Release" ]; then
+    check_licence_present() {
+        case "$1" in
+            noto-emoji) _cls=EmojiText; _id=noto-emoji ;;
+            bc)         _cls=BigInteger; _id=bc ;;
+            pdfjs)      _cls=JpegDecoder; _id=pdfjs ;;
+        esac
+        if find "$preverdir" -name "$_cls*.class" | grep -q .; then
+            case " $licences " in
+                *" $_id "*) ;;
+                *)
+                    bad "$_cls ships in $Target but its licence ($_id) does not."
+                    printf "         Add '%s' to the licences table for '%s' in tools/build.sh.\n" \
+                        "$_id" "$Target" >&2
+                    exit 1 ;;
+            esac
+        fi
+    }
+    check_licence_present noto-emoji
+    check_licence_present bc
+    check_licence_present pdfjs
+fi
+
+# StackMap is the whole point of -microedition; verify it actually landed.
+# Sampled by size rather than by name: preverification only attaches StackMap
+# to methods with code, so an interface carries none.
+sample=$(find "$preverdir" -name '*.class' -printf '%s %p\n' 2>/dev/null \
+         | sort -n | tail -1 | sed 's/^[0-9]* //')
+if [ -n "$sample" ]; then
+    if grep -qa 'StackMap' "$sample"; then
+        ok "StackMap attribute present (CLDC preverification confirmed)"
+    else
+        warn2 "no StackMap attribute found in $(basename "$sample") - the phone's verifier may reject this JAR"
+    fi
+fi
+
+# -- 4. package JAR ---------------------------------------------------------
+step "packaging"
+manifest="$build/MANIFEST.MF"
+
+# MIDlet-1 repeats the icon in its icon field because S60's application grid
+# takes the picture from there, while MIDlet-Icon is what the descriptor
+# declares. With that field empty the launcher lists the app as a blank box.
+#
+# MIDlet-Permissions-Opt is what an unsigned MIDlet has to declare before the
+# handset will even offer the connection as a user permission: on S60 3rd,
+# without it there is no permission entry in Application manager and the first
+# socket:// open fails with a SecurityException the user cannot answer.
+Permissions="javax.microedition.io.Connector.socket, javax.microedition.io.Connector.server, javax.microedition.io.Connector.http, javax.microedition.io.Connector.file.read, javax.microedition.io.Connector.file.write"
+
+{
+    printf 'Manifest-Version: 1.0\n'
+    printf 'MIDlet-Name: %s\n' "$MidletName"
+    printf 'MIDlet-Version: %s\n' "$AppVersion"
+    printf 'MIDlet-Vendor: %s\n' "$AppVendor"
+    printf 'MIDlet-1: %s,/icon.png,%s\n' "$MidletName" "$MidletClass"
+    printf 'MIDlet-Icon: /icon.png\n'
+    printf 'MIDlet-Permissions-Opt: %s\n' "$Permissions"
+    printf 'MicroEdition-Profile: MIDP-2.0\n'
+    printf 'MicroEdition-Configuration: CLDC-1.1\n'
+} > "$manifest"
+
+jar_path="$dist/$ArtifactName.jar"
+if [ -f "$jar_path" ]; then
+    if ! rm -f "$jar_path" 2>/dev/null; then
+        bad "cannot replace $jar_path - a running emulator still has it open."
+        printf '         Close the emulator window and rebuild.\n' >&2
+        exit 1
+    fi
+fi
+
+(cd "$preverdir" && "$JDK8_JAR" cfm "$jar_path" "$manifest" .)
+jar_size=$(wc -c < "$jar_path" | tr -d ' ')
+
+# --------------------------------------------------------------------------
+# The artifact answers for itself before a JAD is written for it.
+#
+# The -EmbedDevSecrets flag is a promise about a code path; this is a check on
+# the artifact, and it exists because the failure it guards against has
+# happened: a locally built release was published carrying the collector token
+# and the MTProxy secret.
+# --------------------------------------------------------------------------
+assert_no_unembedded_secrets() {
+    if [ -n "$EmbedDevSecrets" ]; then return 0; fi
+    load_dev_sink
+    load_dev_proxy
+    _wanted=0
+    _found=""
+    for _pair in "collector token|$SINK_TOKEN" "collector host|$SINK_HOST" "MTProxy link|$PROXY_LINK"; do
+        _what=${_pair%%|*}
+        _value=${_pair#*|}
+        [ -n "$_value" ] || continue
+        _wanted=$((_wanted + 1))
+        if grep -qaF "$_value" "$jar_path"; then
+            _found="$_found $_what"
+        fi
+    done
+    if [ -n "$_found" ]; then
+        bad "$(basename "$jar_path") contains a development secret that was not asked for:$_found"
+        printf '         This build ran without -EmbedDevSecrets, so nothing from\n' >&2
+        printf '         secrets/dev-sink.yaml or secrets/proxy.yaml should be in it.\n' >&2
+        printf '         Do not publish this artifact. Report it as a build defect.\n' >&2
+        exit 1
+    fi
+    ok "no unembedded development secrets in the JAR ($_wanted checked)"
+}
+
+assert_no_unembedded_secrets
+
+# -- 5. JAD -----------------------------------------------------------------
+# MIDlet-Jar-Size must match the JAR byte-for-byte or the AMS aborts the
+# install.
+#
+# MIDlet-Jar-URL stays relative on purpose. The realistic install path is
+# "copy both files to the phone and open the .jad", where relative is the only
+# thing that works. An absolute GitHub release URL would not help either: the
+# download redirects to another host, and a 2011 handset's TLS stack cannot
+# negotiate with it anyway.
+jad_path="$dist/$ArtifactName.jad"
+{
+    printf 'MIDlet-Name: %s\n' "$MidletName"
+    printf 'MIDlet-Version: %s\n' "$AppVersion"
+    printf 'MIDlet-Vendor: %s\n' "$AppVendor"
+    printf 'MIDlet-1: %s,/icon.png,%s\n' "$MidletName" "$MidletClass"
+    printf 'MIDlet-Icon: /icon.png\n'
+    printf 'MIDlet-Permissions-Opt: %s\n' "$Permissions"
+    printf 'MicroEdition-Profile: MIDP-2.0\n'
+    printf 'MicroEdition-Configuration: CLDC-1.1\n'
+    printf 'MIDlet-Jar-URL: %s.jar\n' "$ArtifactName"
+    printf 'MIDlet-Jar-Size: %s\n' "$jar_size"
+    printf 'MIDlet-Description: ResyGram, Telegram for legacy Java phones, build %s\n' "$buildid"
+} > "$jad_path"
+
+ok "dist/$ArtifactName.jar  ($((jar_size / 1024)) KB)"
+ok "dist/$ArtifactName.jad  (MIDlet-Jar-Size: $jar_size)"
+
+# Last thing on screen, because the last thing on screen is what gets read
+# before a file is copied somewhere. Only when it is true.
+if [ -n "$EmbedDevSecrets" ]; then
+    printf '\n'
+    warn2 "this artifact carries development secrets - collector token and/or"
+    warn2 "MTProxy link. It is for a handset session. DO NOT PUBLISH IT."
+fi
+
+printf '\n%sbuild OK.%s Run it with:  pwsh -File tools/run-emulator.ps1 -Target %s\n' \
+    "$C_OK" "$C_OFF" "$Target"

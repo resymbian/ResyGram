@@ -64,8 +64,9 @@ would keep open:
 
 ## Build
 
-The toolchain is PowerShell 7, a JDK 8 and a pinned ProGuard download that
-`tools/bootstrap.ps1` fetches:
+The toolchain is a JDK 8 and a pinned ProGuard download that
+`tools/bootstrap.ps1` fetches. On Linux and macOS the build itself is native
+POSIX sh and needs no PowerShell at all:
 
 ```sh
 ./tools/bootstrap.ps1

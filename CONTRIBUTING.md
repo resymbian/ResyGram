@@ -10,7 +10,7 @@ If you do want to change code, here is what you need to know.
 ## Getting set up
 
 [docs/building.md](docs/building.md) has the per-platform prerequisites. In
-short: JDK 8, Python 3, PowerShell 7, then
+short: JDK 8 and Python 3 (on Linux and macOS `build.sh` needs no PowerShell), then
 
 ```bash
 ./tools/bootstrap.sh

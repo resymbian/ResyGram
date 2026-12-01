@@ -1,26 +1,27 @@
 # Building J2MEgram
 
 Everything is driven from the command line. There is no IDE project, no Ant, no
-Maven and no Gradle — the build is a set of PowerShell scripts in `tools/` that
-call `javac`, ProGuard, `jar` and a few Python helpers.
+Maven and no Gradle — the build is a set of scripts in `tools/` that call
+`javac`, ProGuard, `jar` and a few Python helpers.
 
-The scripts run on **Windows, Linux and macOS**. On Linux and macOS there are
-`.sh` wrappers so you never have to type `pwsh` yourself:
+`tools/build.sh` is a **native POSIX sh implementation**: on Linux and macOS a
+JDK 8 and Python 3 are the only requirements, PowerShell is not involved.
+`tools/build.ps1` is the Windows path and implements the same pipeline from the
+same `config/proguard-*.pro` files, so every flag works on both.
 
 ```bash
-./tools/bootstrap.sh              # JDK 8 check + pinned SDK downloads
 ./tools/build.sh -Target probe    # -> dist/probe.jar + dist/probe.jad
-./tools/test.sh                   # desktop test suite
+./tools/build.sh -Profile desktop # compile src/ + test/ for the desktop tests
+./tools/test.sh                   # desktop test suite (still PowerShell)
 ```
 ```powershell
-.\tools\bootstrap.ps1
 .\tools\build.ps1 -Target probe
 .\tools\test.ps1
 ```
 
-The wrappers are three lines of `exec pwsh -File …`. All the logic lives in the
-`.ps1` files, because two implementations of the same 450-line build would drift
-from each other within a release. Scripts without a wrapper are run directly:
+`tools/bootstrap.sh` and `tools/test.sh` are still thin `exec pwsh -File …`
+wrappers; bootstrap only needs `pwsh` when it has to download the pinned SDK.
+The emulator and audit scripts have no shell wrapper:
 
 ```bash
 pwsh -File tools/smoke-emulator.ps1
@@ -39,7 +40,7 @@ pwsh -File tools/audit-public.ps1
 |---|---|
 | **JDK 8** | JDK 9+ removed `-source 1.3` / `-target 1.1`, which CLDC needs |
 | **Python 3.8+** | build-side API check, TL generator, dev servers |
-| **PowerShell 7** | the build scripts (preinstalled on nothing; see below) |
+| **PowerShell 7** | only for the Windows build, the tests and the emulator scripts; `build.sh` does not use it (preinstalled on nothing; see below) |
 
 **Windows**
 

@@ -81,6 +81,8 @@ function Resolve-Jdk8 {
     $candidates = New-Object System.Collections.ArrayList
 
     if ($env:JDK8_HOME) { [void]$candidates.Add($env:JDK8_HOME) }
+    # tools/bootstrap.sh / the docs put a portable JDK 8 here on Linux/macOS.
+    [void]$candidates.Add((Join-Path $RepoRoot ".tools/jdk8"))
 
     if ($OnWindows) {
         $roots = @(
