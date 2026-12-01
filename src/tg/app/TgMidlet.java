@@ -328,6 +328,8 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
     private final Command cmdChatInfo = new Command("Chat info", Command.SCREEN, 3);
     private final Command cmdMuteChat = new Command("Mute chat", Command.SCREEN, 7);
     private final Command cmdUnmuteChat = new Command("Unmute chat", Command.SCREEN, 7);
+    private final Command cmdMuteMentionsChat =
+            new Command("Mute except mentions", Command.SCREEN, 7);
     private final Command cmdToggleMuteChat = new Command("Mute/unmute chat", Command.SCREEN, 7);
     private final Command cmdMembers = new Command("Members", Command.SCREEN, 1);
     private final Command cmdRemoved = new Command("Removed", Command.SCREEN, 2);
@@ -530,6 +532,8 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
      * avoids another collection on the heap.
      */
     private String mutedPeers = "";
+    /** Peers muted except when the message mentions this account. */
+    private String mutedMentionPeers = "";
 
     /**
      * The thread half of the open transcript, or null for the peer's own
@@ -1796,6 +1800,15 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
                 setPeerMuted(peer, !isPeerMuted(peer));
             }
         }
+        else if (c == cmdMuteMentionsChat
+                && (d == dialogList || d == folderDialogScreen))
+        {
+            Peer peer = ((DialogListScreen) d).selectedPeer();
+            if (peer != null)
+            {
+                setPeerMutedExceptMentions(peer);
+            }
+        }
         else if (c == cmdArchive || c == cmdUnarchive)
         {
             setSelectedDialogArchived(c == cmdArchive);
@@ -1918,14 +1931,23 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         {
             showProfile(telegram.peers().self(), dialogList);
         }
-        else if ((c == cmdMuteChat || c == cmdUnmuteChat) && d == chatScreen)
+        else if ((c == cmdMuteChat || c == cmdUnmuteChat
+                || c == cmdMuteMentionsChat) && d == chatScreen)
         {
             if (openPeer != null)
             {
-                boolean mute = c == cmdMuteChat;
-                setPeerMuted(openPeer, mute);
+                if (c == cmdMuteMentionsChat)
+                {
+                    setPeerMutedExceptMentions(openPeer);
+                    chatScreen.setStatus("muted except mentions");
+                }
+                else
+                {
+                    boolean mute = c == cmdMuteChat;
+                    setPeerMuted(openPeer, mute);
+                    chatScreen.setStatus(mute ? "chat muted" : "chat unmuted");
+                }
                 applyChatSoftKeys(chatScreen, openPeer);
-                chatScreen.setStatus(mute ? "chat muted" : "chat unmuted");
             }
         }
         else if (c == cmdChatInfo)
@@ -2254,6 +2276,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             if (selectedPeer != null)
             {
                 actions[count++] = cmdToggleMuteChat;
+                actions[count++] = cmdMuteMentionsChat;
             }
             actions[count++] = selectedPeer != null
                     && (selectedPeer.kind == Peer.CHAT
@@ -3449,6 +3472,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             dialogList.addCommand(cmdTopOfList);
             dialogList.addCommand(cmdFindChat);
             dialogList.addCommand(cmdToggleMuteChat);
+            dialogList.addCommand(cmdMuteMentionsChat);
             dialogList.addCommand(cmdChatInfo);
             dialogList.addCommand(cmdJoinByLink);
             dialogList.addCommand(cmdFilter);
@@ -3470,7 +3494,8 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             dialogList.setCommandListener(this);
             dialogList.setSoftKeys(cmdOpen, new Command[] {
                 cmdBack, cmdRefresh, cmdMoreDialogs, cmdTopOfList,
-                cmdFindChat, cmdChatInfo, cmdToggleMuteChat, cmdJoinByLink, cmdFilter,
+                cmdFindChat, cmdChatInfo, cmdToggleMuteChat,
+                cmdMuteMentionsChat, cmdJoinByLink, cmdFilter,
                 cmdClearFilter, cmdPin, cmdUnpin, cmdArchive, cmdUnarchive,
                 cmdFolders, cmdSaved, cmdMyProfile, cmdSettings,
                 cmdCleanVideos, cmdOutbox, cmdReconnect, cmdDiag, cmdCrashLog,
@@ -7431,7 +7456,9 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             cmdSendFile, cmdCleanVideos, cmdReactions, cmdViewFullText, cmdEntityActions,
             cmdEditMessage, cmdOpenComments, cmdRevealSpoiler, cmdPoll,
             cmdDeleteMessage, cmdFindMessages, cmdOlder, cmdJumpLatest,
-            cmdFirstUnread, cmdMarkAllRead, isPeerMuted(peer) ? cmdUnmuteChat : cmdMuteChat,
+            cmdFirstUnread, cmdMarkAllRead,
+            isPeerMutedAll(peer) ? cmdUnmuteChat : cmdMuteChat,
+            isPeerMutedMentions(peer) ? cmdUnmuteChat : cmdMuteMentionsChat,
             cmdChatInfo, cmdProfile, cmdRefresh, cmdOutbox, cmdReconnect, cmdLog
         });
     }
@@ -8552,6 +8579,9 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
     {
         String value = store == null ? null : store.loadString("ui.muted");
         mutedPeers = value == null ? "" : value;
+        String mentions = store == null ? null
+                : store.loadString("ui.muted.mentions");
+        mutedMentionPeers = mentions == null ? "" : mentions;
     }
 
     private static String mutedPeerKey(Peer peer)
@@ -8561,48 +8591,124 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
 
     private boolean isPeerMuted(Peer peer)
     {
+        return isPeerMutedAll(peer) || isPeerMutedMentions(peer);
+    }
+
+    /** True when every note from this peer is suppressed. */
+    private boolean isPeerMutedAll(Peer peer)
+    {
         String key = mutedPeerKey(peer);
         return key.length() > 0
                 && ("," + mutedPeers + ",").indexOf("," + key + ",") >= 0;
     }
 
-    /**
-     * Add or remove one peer from the local mute list and persist it at once.
-     * A muted chat produces no NotiHelper note, whether it is in the
-     * foreground or in the background.
-     */
+    /** True when only messages that mention this account may notify. */
+    private boolean isPeerMutedMentions(Peer peer)
+    {
+        String key = mutedPeerKey(peer);
+        return key.length() > 0
+                && ("," + mutedMentionPeers + ",").indexOf("," + key + ",") >= 0;
+    }
+
+    private static String listWithout(String list, String key)
+    {
+        if (list == null || key == null || key.length() == 0) { return ""; }
+        if (list.equals(key)) { return ""; }
+        if (list.startsWith(key + ",")) { return list.substring(key.length() + 1); }
+
+        int at = list.indexOf("," + key);
+        if (at < 0) { return list; }
+
+        int end = at + 1 + key.length();
+        return list.substring(0, at)
+                + (end < list.length() ? list.substring(end) : "");
+    }
+
+    private static String listWith(String list, String key)
+    {
+        if (key == null || key.length() == 0 || list == null) { return ""; }
+        if (("," + list + ",").indexOf("," + key + ",") >= 0) { return list; }
+        return list.length() == 0 ? key : list + "," + key;
+    }
+
+    private void persistMuteLists()
+    {
+        if (store != null)
+        {
+            store.saveString("ui.muted", mutedPeers);
+            store.saveString("ui.muted.mentions", mutedMentionPeers);
+        }
+    }
+
+    /** Silence every note from this peer, including mentions. */
     private void setPeerMuted(Peer peer, boolean muted)
     {
         if (peer == null) { return; }
         String key = mutedPeerKey(peer);
-        String list = mutedPeers == null ? "" : mutedPeers;
+        if (key.length() == 0) { return; }
 
-        if (muted)
+        mutedMentionPeers = listWithout(mutedMentionPeers, key);
+        mutedPeers = muted ? listWith(mutedPeers, key)
+                : listWithout(mutedPeers, key);
+        persistMuteLists();
+    }
+
+    /** Silence the peer unless a message mentions this account. */
+    private void setPeerMutedExceptMentions(Peer peer)
+    {
+        if (peer == null) { return; }
+        String key = mutedPeerKey(peer);
+        if (key.length() == 0) { return; }
+
+        mutedPeers = listWithout(mutedPeers, key);
+        mutedMentionPeers = listWith(mutedMentionPeers, key);
+        persistMuteLists();
+    }
+
+
+
+    /**
+     * Whether this message mentions this account. Telegram has no Discord-style
+     * role mentions; it has @username entities and text mentions that carry a
+     * user id, and both are checked here.
+     */
+    private boolean messageMentionsMe(Message message)
+    {
+        if (message == null) { return false; }
+
+        Peer self = telegram == null ? null : telegram.peers().self();
+        if (self == null) { return false; }
+
+        MessageEntity[] entities = message.entities;
+        for (int i = 0; entities != null && i < entities.length; i++)
         {
-            if (isPeerMuted(peer)) { return; }
-            list = list.length() == 0 ? key : list + "," + key;
-        }
-        else if (list.equals(key))
-        {
-            list = "";
-        }
-        else if (list.startsWith(key + ","))
-        {
-            list = list.substring(key.length() + 1);
-        }
-        else
-        {
-            int at = list.indexOf("," + key);
-            if (at >= 0)
+            MessageEntity entity = entities[i];
+            if (entity == null) { continue; }
+            if (entity.type == MessageEntity.MENTION_NAME
+                    && entity.userId == self.id)
             {
-                int end = at + 1 + key.length();
-                list = list.substring(0, at)
-                        + (end < list.length() ? list.substring(end) : "");
+                return true;
+            }
+            if (entity.type == MessageEntity.MENTION
+                    && self.username != null && self.username.length() > 0)
+            {
+                String mention = entity.text(message.text);
+                if (mention.equalsIgnoreCase("@" + self.username)) { return true; }
             }
         }
 
-        mutedPeers = list;
-        if (store != null) { store.saveString("ui.muted", list); }
+        // The server usually sends the entity, but a plain @name in a text
+        // message is still a mention the user expects to see.
+        if (self.username != null && self.username.length() > 0)
+        {
+            String text = message.text;
+            if (text != null)
+            {
+                String needle = "@" + self.username.toLowerCase();
+                if (text.toLowerCase().indexOf(needle) >= 0) { return true; }
+            }
+        }
+        return false;
     }
 
     private Dialog dialogFor(Peer peer)
@@ -8629,9 +8735,15 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             {
                 continue;
             }
-            if (isPeerMuted(message.peer)) { continue; }
+            boolean mentionsOnly = isPeerMutedMentions(message.peer);
+            if (isPeerMutedAll(message.peer)) { continue; }
+            boolean mentioned = mentionsOnly && messageMentionsMe(message);
+            if (mentionsOnly && !mentioned) { continue; }
+
             Dialog dialog = dialogFor(message.peer);
-            if (dialog != null && dialog.muteUntil > now) { continue; }
+            // A mentions-only mute is a local override: a mention still alerts
+            // even if the chat itself was muted in Telegram.
+            if (dialog != null && dialog.muteUntil > now && !mentioned) { continue; }
             if (chatScreen != null && display.getCurrent() == chatScreen
                     && belongsToOpenThread(message))
             {

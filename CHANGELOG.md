@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.15
+
+### Added
+- **Mute except mentions** for chats: a muted chat stays silent unless a message mentions your @username or your user id. It can be set from the chat menu or the chat list; the normal Mute mode still silences everything.
+
 ## 0.2.14
 
 ### Added
