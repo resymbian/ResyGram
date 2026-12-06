@@ -81,11 +81,11 @@ public class PhotoScreen extends SoftKeyCanvas
         return metrics.height;
     }
 
-    /** Cycle whole-photo, fit-width and a real fixed 5x view. */
+    /** Cycle Fit -> 1:1 -> 2x -> 3x zoom. */
     public void nextZoom()
     {
         if (fitWidthImage == null) { return; }
-        zoomMode = (zoomMode + 1) % 3;
+        zoomMode = (zoomMode + 1) % 4;
         image = zoomMode == 0 ? fitScreenImage : fitWidthImage;
         offsetX = 0;
         offsetY = 0;
@@ -105,7 +105,10 @@ public class PhotoScreen extends SoftKeyCanvas
         g.fillRect(0, 0, width, metrics.height);
         if (image != null)
         {
-            if (zoomMode == 2) { drawFiveX(g, width, height); }
+            if (zoomMode >= 2)
+            {
+                drawScaled(g, width, height, zoomMode == 2 ? 2 : 3);
+            }
             else
             {
                 int x = image.getWidth() <= width
@@ -115,8 +118,9 @@ public class PhotoScreen extends SoftKeyCanvas
                 g.drawImage(image, x, y, Graphics.TOP | Graphics.LEFT);
             }
 
-            String mode = zoomMode == 0 ? "Fit screen"
-                    : (zoomMode == 1 ? "Fit width" : "5x");
+            String mode = zoomMode == 0 ? "Fit"
+                    : (zoomMode == 1 ? "1:1"
+                    : (zoomMode == 2 ? "2x" : "3x"));
             g.setFont(font);
             int modeWidth = font.stringWidth(mode) + metrics.padding * 2;
             g.setColor(theme.surface);
@@ -170,10 +174,10 @@ public class PhotoScreen extends SoftKeyCanvas
             return;
         }
         int step = metrics.panStep;
-        if (action == UP) { offsetY -= step; }
-        else if (action == DOWN) { offsetY += step; }
-        else if (action == LEFT) { offsetX -= step; }
-        else if (action == RIGHT) { offsetX += step; }
+        if (action == UP || keyCode == Canvas.KEY_NUM2) { offsetY -= step; }
+        else if (action == DOWN || keyCode == Canvas.KEY_NUM8) { offsetY += step; }
+        else if (action == LEFT || keyCode == Canvas.KEY_NUM4) { offsetX -= step; }
+        else if (action == RIGHT || keyCode == Canvas.KEY_NUM6) { offsetX += step; }
         clamp();
         repaint();
     }
@@ -207,33 +211,40 @@ public class PhotoScreen extends SoftKeyCanvas
         else if (result == TouchGesture.TAP && image != null) { nextZoom(); }
     }
 
+    private int zoomScale()
+    {
+        if (zoomMode == 2) { return 2; }
+        if (zoomMode == 3) { return 3; }
+        return 1;
+    }
+
     private void clamp()
     {
         if (image == null) { offsetX = offsetY = 0; return; }
-        int scale = zoomMode == 2 ? 5 : 1;
+        int scale = zoomScale();
         int maxX = Math.max(0, image.getWidth() * scale - viewportWidth());
         int maxY = Math.max(0, image.getHeight() * scale - viewportHeight());
         offsetX = Math.max(0, Math.min(maxX, offsetX));
         offsetY = Math.max(0, Math.min(maxY, offsetY));
     }
 
-    /** Render only the visible 5x viewport; never allocate the virtual image. */
-    private void drawFiveX(Graphics g, int width, int height)
+    /** Render only the visible scaled viewport; never allocate the full image. */
+    private void drawScaled(Graphics g, int width, int height, int scale)
     {
         Image source = fitWidthImage;
-        int virtualWidth = source.getWidth() * 5;
-        int virtualHeight = source.getHeight() * 5;
+        int virtualWidth = source.getWidth() * scale;
+        int virtualHeight = source.getHeight() * scale;
         int drawWidth = Math.min(width, virtualWidth);
         int drawHeight = Math.min(height, virtualHeight);
         int screenX = virtualWidth < width ? (width - virtualWidth) / 2 : 0;
         int screenY = virtualHeight < height ? (height - virtualHeight) / 2 : 0;
 
-        int sourceX = offsetX / 5;
-        int sourceY = offsetY / 5;
+        int sourceX = offsetX / scale;
+        int sourceY = offsetY / scale;
         int sourceRight = Math.min(source.getWidth() - 1,
-                (offsetX + drawWidth - 1) / 5);
+                (offsetX + drawWidth - 1) / scale);
         int sourceBottom = Math.min(source.getHeight() - 1,
-                (offsetY + drawHeight - 1) / 5);
+                (offsetY + drawHeight - 1) / scale);
         int sourceWidth = sourceRight - sourceX + 1;
         int sourceHeight = sourceBottom - sourceY + 1;
         int sourcePixels = sourceWidth * sourceHeight;
@@ -247,12 +258,12 @@ public class PhotoScreen extends SoftKeyCanvas
                 sourceX, sourceY, sourceWidth, sourceHeight);
         for (int y = 0; y < drawHeight; y++)
         {
-            int sy = (offsetY + y) / 5 - sourceY;
+            int sy = (offsetY + y) / scale - sourceY;
             int sourceRow = sy * sourceWidth;
             int targetRow = y * drawWidth;
             for (int x = 0; x < drawWidth; x++)
             {
-                int sx = (offsetX + x) / 5 - sourceX;
+                int sx = (offsetX + x) / scale - sourceX;
                 zoomViewport[targetRow + x] = zoomSource[sourceRow + sx];
             }
         }

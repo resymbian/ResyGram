@@ -50,20 +50,18 @@ public final class EmojiPickerScreen extends SoftKeyCanvas implements CommandLis
         this.listener = listener;
         font = Font.getFont(Font.FACE_PROPORTIONAL, Font.STYLE_PLAIN,
                             Font.SIZE_SMALL);
-        glyphs = new String[EmojiData.CODEPOINTS.length];
+        int[] core = EmojiData.CORE_CODEPOINTS;
+        int[] ext = EmojiData.EXT_CODEPOINTS;
+        glyphs = new String[core.length + ext.length];
         for (int i = 0; i < glyphs.length; i++)
         {
-            glyphs[i] = String.valueOf((char) EmojiData.CODEPOINTS[i]);
-            int cp = EmojiData.CODEPOINTS[i];
-            if (cp > 0xffff)
-            {
-                // Surrogate pair, built by hand: CLDC 1.1 has no
-                // Character.toChars, and Appending to a StringBuffer twice is
-                // the only way to get a supplementary character into a String.
-                char high = (char) (0xd800 + ((cp - 0x10000) >> 10));
-                char low = (char) (0xdc00 + ((cp - 0x10000) & 0x3ff));
-                glyphs[i] = new String(new char[] { high, low });
-            }
+            int cp = i < core.length ? core[i] : ext[i - core.length];
+            glyphs[i] = cp > 0xffff
+                    ? new String(new char[] {
+                        (char) (0xd800 + ((cp - 0x10000) >> 10)),
+                        (char) (0xdc00 + ((cp - 0x10000) & 0x3ff))
+                    })
+                    : String.valueOf((char) cp);
         }
         setSoftKeys(insertCommand, new Command[] { backCommand });
         setCommandListener(this);

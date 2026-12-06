@@ -7523,8 +7523,8 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         Command primary = peer.kind == Peer.CHANNEL ? cmdBack : cmdWrite;
         screen.setSoftKeys(primary, new Command[]
         {
-            cmdBack, cmdWrite, cmdReply, cmdForward, cmdOpenMedia, cmdSendPhoto,
-            cmdSendFile, cmdCleanVideos, cmdReactions, cmdViewFullText, cmdEntityActions,
+            cmdBack, cmdWrite, cmdReply, cmdSendPhoto, cmdSendFile, cmdForward,
+            cmdOpenMedia, cmdCleanVideos, cmdReactions, cmdViewFullText, cmdEntityActions,
             cmdEditMessage, cmdOpenComments, cmdRevealSpoiler, cmdPoll,
             cmdDeleteMessage, cmdFindMessages, cmdOlder, cmdJumpLatest,
             cmdFirstUnread, cmdMarkAllRead,
@@ -7541,6 +7541,8 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         screen.setMediaPreviews(appSettings.mediaPreviews);
         screen.addCommand(cmdWrite);
         screen.addCommand(cmdBack);
+        screen.addCommand(cmdSendPhoto);
+        screen.addCommand(cmdSendFile);
         screen.addCommand(cmdRefresh);
         screen.addCommand(cmdOutbox);
         screen.addCommand(cmdReconnect);
@@ -13236,7 +13238,9 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
                     {
                         throw new java.io.IOException("photo download cancelled");
                     }
-                    return ImageScaler.fit(decoded, width, height);
+                    int maxW = Math.max(width * 2, 480);
+                    int maxH = Math.max(height * 2, 640);
+                    return ImageScaler.fit(decoded, maxW, maxH);
                 }
                 finally
                 {

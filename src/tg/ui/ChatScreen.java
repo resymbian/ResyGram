@@ -974,7 +974,13 @@ public class ChatScreen extends Canvas
             }
             else if (s != null)
             {
-                EmojiText.drawString(g, s, metrics.padding, y + textOffsetY,
+                int metaX = metrics.padding;
+                if (bubbles && lineMessageIds[idx] != 0
+                        && messageOffset != SENDER_ROW)
+                {
+                    metaX = bubbleLeft(lineMessageIds[idx], idx) + bubbleInset();
+                }
+                EmojiText.drawString(g, s, metaX, y + textOffsetY,
                         meta[idx] ? metaFont : font);
             }
             y += lineHeight;
@@ -1065,15 +1071,12 @@ public class ChatScreen extends Canvas
                         : metrics.padding;
                 int top = metrics.bodyTop + touchPaintOffsetY
                         + (idx - first) * lineHeight;
-                int gap = Math.max(1, textOffsetY / 2);
+                int gap = Math.max(2, textOffsetY / 2);
                 int height = (end - idx + 1) * lineHeight - gap * 2;
                 g.setColor(outgoing[idx] ? theme.selection : theme.surface);
                 g.fillRoundRect(x, top + gap, width, height, 8, 8);
-                if (id == focusedMessageId)
-                {
-                    g.setColor(theme.accent);
-                    g.drawRoundRect(x, top + gap, width, height, 8, 8);
-                }
+                g.setColor(id == focusedMessageId ? theme.accent : theme.border);
+                g.drawRoundRect(x, top + gap, width, height, 8, 8);
             }
             i = end - first + 1;
         }

@@ -48,7 +48,8 @@ public final class VideoStreamer
     public static synchronized String start(DocumentRef doc, Telegram client,
                                             String mime)
     {
-        if (active || doc == null || client == null) { return null; }
+        if (doc == null || client == null) { return null; }
+        if (active) { stop(); }
         StreamConnectionNotifier opened = null;
         int chosen = 0;
         for (int port = FIRST_PORT; port <= LAST_PORT; port++)
@@ -151,23 +152,35 @@ public final class VideoStreamer
     {
         while (active)
         {
-            StreamConnection connection = null;
+            final StreamConnection connection;
             try
             {
-                connection = notifier.acceptAndOpen();
-                handle(connection);
+                StreamConnectionNotifier current = notifier;
+                if (current == null) { return; }
+                connection = current.acceptAndOpen();
             }
             catch (Throwable failed)
             {
-                if (active) { return; }
+                return;
             }
-            finally
+            new Thread(new Runnable()
             {
-                if (connection != null)
+                public void run()
                 {
-                    try { connection.close(); } catch (Throwable ignored) { }
+                    try
+                    {
+                        handle(connection);
+                    }
+                    catch (Throwable ignored) { }
+                    finally
+                    {
+                        if (connection != null)
+                        {
+                            try { connection.close(); } catch (Throwable ignored) { }
+                        }
+                    }
                 }
-            }
+            }).start();
         }
     }
 
@@ -181,7 +194,8 @@ public final class VideoStreamer
         String request = readRequest(in);
         String firstLine = request.indexOf('\n') < 0 ? request
                 : request.substring(0, request.indexOf('\n')).trim();
-        if (!firstLine.startsWith("GET ")) { return; }
+        boolean isHead = firstLine.startsWith("HEAD ");
+        if (!isHead && !firstLine.startsWith("GET ")) { return; }
 
         long total = doc.size;
         long start = rangeStart(header(request, "Range:"));
@@ -204,6 +218,7 @@ public final class VideoStreamer
         response.append("Connection: close\r\n\r\n");
         out.write(bytes(response.toString()));
         out.flush();
+        if (isHead) { return; }
 
         PhotoInputStream stream = client.openDocument(doc, start,
                 new DownloadToken());
