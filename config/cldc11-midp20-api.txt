@@ -194,6 +194,8 @@ javax/microedition/media/Manager
 javax/microedition/media/MediaException
 javax/microedition/media/Player
 javax/microedition/media/PlayerListener
+javax/microedition/media/control/VideoControl
+javax/microedition/media/control/VolumeControl
 
 
 [deny-members]

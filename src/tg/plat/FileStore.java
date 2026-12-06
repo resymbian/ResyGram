@@ -199,28 +199,28 @@ public final class FileStore
             {
                 String name = (String) names.nextElement();
                 if (name == null || name.length() == 0) { continue; }
-                String url = dirUrl.endsWith("/") ? dirUrl + name
-                        : dirUrl + "/" + name;
-                boolean isDir = false;
-                int size = 0;
-                try
-                {
-                    FileConnection child = (FileConnection) Connector.open(url,
-                            Connector.READ);
-                    try
-                    {
-                        isDir = child.isDirectory();
-                        size = isDir ? 0 : (int) Math.min(child.fileSize(),
-                                0x7fffffffL);
-                    }
-                    finally { child.close(); }
-                }
-                catch (Throwable ignored) { continue; }
-                all[count++] = new Entry(name, url, isDir, size);
+                boolean isDir = name.endsWith("/");
+                String cleanName = isDir ? name.substring(0, name.length() - 1) : name;
+                if (cleanName.length() == 0) { continue; }
+                String url = dirUrl.endsWith("/") ? dirUrl + cleanName
+                        : dirUrl + "/" + cleanName;
+                if (isDir) { url = url + "/"; }
+                all[count++] = new Entry(cleanName, url, isDir, 0);
             }
             return sort(all, count);
         }
         finally { dir.close(); }
+    }
+
+    public static int sizeOf(String url) throws Exception
+    {
+        FileConnection file = (FileConnection) Connector.open(url,
+                Connector.READ);
+        try
+        {
+            return (int) Math.min(file.fileSize(), 0x7fffffffL);
+        }
+        finally { file.close(); }
     }
 
     private static Entry[] sort(Entry[] all, int count)

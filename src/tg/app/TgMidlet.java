@@ -111,6 +111,7 @@ import tg.ui.TouchContextListener;
 import tg.ui.TopicListScreen;
 import tg.ui.UiChrome;
 import tg.ui.PhotoScreen;
+import tg.ui.VideoPlayerScreen;
 import tg.ui.ParticipantListScreen;
 import tg.ui.FilePickerScreen;
 import tg.ui.PollScreen;
@@ -12922,24 +12923,39 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
      */
     private boolean streamDocument(final DocumentRef document)
     {
-        String url = VideoStreamer.start(document, telegram,
+        final String url = VideoStreamer.start(document, telegram,
                 document.mimeType);
         if (url == null) { return false; }
-        try
+        String title = document.fileName != null && document.fileName.length() > 0
+                ? document.fileName : "Video";
+        VideoPlayerScreen playerScreen = new VideoPlayerScreen(currentTheme(),
+                url, title, new VideoPlayerScreen.Listener()
         {
-            platformRequest(url);
-            // On Symbian S60 platformRequest returns false when the MIDlet can keep running.
-            chatScreen.setStatus("Streaming video; nothing saved");
-            return true;
-        }
-        catch (Throwable refused)
-        {
-            Diag.warn("video stream handoff refused: " + shortMessage(refused));
-        }
-        VideoStreamer.stop();
-        showAlert("The phone did not open the video stream. It will be saved "
-                + "instead.", AlertType.INFO, chatScreen);
-        return false;
+            public void onVideoClose()
+            {
+                VideoStreamer.stop();
+                restoreScreen(chatScreen);
+            }
+
+            public void onVideoExternal(String streamUrl)
+            {
+                try
+                {
+                    platformRequest(streamUrl);
+                    chatScreen.setStatus("Streaming video; nothing saved");
+                }
+                catch (Throwable refused)
+                {
+                    VideoStreamer.stop();
+                    showAlert("Could not open external player.",
+                            AlertType.INFO, chatScreen);
+                }
+                restoreScreen(chatScreen);
+            }
+        });
+        pushScreen(playerScreen);
+        playerScreen.start();
+        return true;
     }
 
     /** Hand a saved file to the phone; the viewer may replace this MIDlet. */
@@ -13007,7 +13023,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         {
             public void onFileSelected(String url, String name, int size)
             {
-                sendFileFromPhone(url, name, size, pickerForPhoto);
+                previewAndConfirmSend(url, name, size, pickerForPhoto);
             }
         });
         filePickerScreen.setTitle(photo ? "Send a photo" : "Send a file");
@@ -13017,6 +13033,110 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         filePickerScreen.setCommandListener(this);
         filePickerScreen.reload();
         pushScreen(filePickerScreen);
+    }
+
+    /** Show a preview (for images) or file confirmation before uploading. */
+    private void previewAndConfirmSend(final String url, final String name,
+                                       final int initialSize,
+                                       final boolean photo)
+    {
+        final int[] resolvedSize = new int[] { initialSize };
+        final Command cmdConfirmSend = new Command("Send", Command.OK, 1);
+        final Command cmdConfirmCancel = new Command("Cancel", Command.CANCEL, 2);
+
+        if (isImageFile(name))
+        {
+            final PhotoScreen preview = new PhotoScreen(currentTheme());
+            preview.setStatus("Loading preview: " + name);
+            preview.setSoftKeys(cmdConfirmSend,
+                    new Command[] { cmdConfirmSend, cmdConfirmCancel });
+            preview.addCommand(cmdConfirmSend);
+            preview.addCommand(cmdConfirmCancel);
+            preview.setCommandListener(new CommandListener()
+            {
+                public void commandAction(Command c, Displayable d)
+                {
+                    if (c == cmdConfirmSend)
+                    {
+                        sendFileFromPhone(url, name, resolvedSize[0], photo);
+                    }
+                    else
+                    {
+                        restoreScreen(filePickerScreen != null
+                                ? (Displayable) filePickerScreen : chatScreen);
+                    }
+                }
+            });
+            pushScreen(preview);
+
+            worker.submit(new Worker.Task()
+            {
+                public String name() { return "file.preview"; }
+
+                public Object run() throws Exception
+                {
+                    if (resolvedSize[0] <= 0)
+                    {
+                        resolvedSize[0] = FileStore.sizeOf(url);
+                    }
+                    java.io.InputStream in = FileStore.open(url);
+                    try
+                    {
+                        Image decoded = JpegDecoder.decode(in,
+                                new DownloadToken());
+                        int w = Math.max(preview.viewportWidth() * 2, 480);
+                        int h = Math.max(preview.viewportHeight() * 2, 640);
+                        return ImageScaler.fit(decoded, w, h);
+                    }
+                    finally { in.close(); }
+                }
+            }, new Worker.Callback()
+            {
+                public void onSuccess(Object result)
+                {
+                    preview.setImage((Image) result);
+                    preview.setStatus(name + " ("
+                            + FileStore.humanSize(resolvedSize[0]) + ")");
+                }
+
+                public void onFailure(Throwable error)
+                {
+                    preview.setStatus(name + " ("
+                            + FileStore.humanSize(resolvedSize[0])
+                            + ") - press Send");
+                }
+            });
+            return;
+        }
+
+        int size = initialSize;
+        if (size <= 0)
+        {
+            try { size = FileStore.sizeOf(url); }
+            catch (Throwable ignored) { }
+        }
+        final int finalSize = size;
+        Form confirm = new Form("Send file");
+        confirm.append(name + "\nSize: "
+                + (finalSize > 0 ? FileStore.humanSize(finalSize) : "unknown"));
+        confirm.addCommand(cmdConfirmSend);
+        confirm.addCommand(cmdConfirmCancel);
+        confirm.setCommandListener(new CommandListener()
+        {
+            public void commandAction(Command c, Displayable d)
+            {
+                if (c == cmdConfirmSend)
+                {
+                    sendFileFromPhone(url, name, finalSize, photo);
+                }
+                else
+                {
+                    restoreScreen(filePickerScreen != null
+                            ? (Displayable) filePickerScreen : chatScreen);
+                }
+            }
+        });
+        pushScreen(confirm);
     }
 
     /** Read the picked file, upload it in chunks and send it as a message. */
@@ -13042,10 +13162,11 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
 
             public Object run() throws Exception
             {
+                int actualSize = size > 0 ? size : FileStore.sizeOf(url);
                 java.io.InputStream in = FileStore.open(url);
                 try
                 {
-                    UploadedFile uploaded = telegram.upload(in, size, name,
+                    UploadedFile uploaded = telegram.upload(in, actualSize, name,
                             mime,
                             new Telegram.UploadListener()
                             {
@@ -13078,6 +13199,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
                 }
                 restoreScreen(chatScreen);
                 chatScreen.setStatus("sent " + name);
+                loadOpenHistory(peer);
             }
 
             public void onFailure(Throwable error)

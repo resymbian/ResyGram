@@ -52,19 +52,33 @@ public final class EmojiPickerScreen extends SoftKeyCanvas implements CommandLis
                             Font.SIZE_SMALL);
         int[] core = EmojiData.CORE_CODEPOINTS;
         int[] ext = EmojiData.EXT_CODEPOINTS;
-        glyphs = new String[core.length + ext.length];
-        for (int i = 0; i < glyphs.length; i++)
+        int[][] seq = EmojiData.SEQ_CPS;
+        glyphs = new String[core.length + ext.length + seq.length];
+        for (int i = 0; i < core.length + ext.length; i++)
         {
             int cp = i < core.length ? core[i] : ext[i - core.length];
-            glyphs[i] = cp > 0xffff
-                    ? new String(new char[] {
-                        (char) (0xd800 + ((cp - 0x10000) >> 10)),
-                        (char) (0xdc00 + ((cp - 0x10000) & 0x3ff))
-                    })
-                    : String.valueOf((char) cp);
+            glyphs[i] = encodeCodepoint(cp);
+        }
+        int base = core.length + ext.length;
+        for (int i = 0; i < seq.length; i++)
+        {
+            StringBuffer sb = new StringBuffer();
+            for (int j = 0; j < seq[i].length; j++)
+            {
+                sb.append(encodeCodepoint(seq[i][j]));
+            }
+            glyphs[base + i] = sb.toString();
         }
         setSoftKeys(insertCommand, new Command[] { backCommand });
         setCommandListener(this);
+    }
+
+    private static String encodeCodepoint(int cp)
+    {
+        if (cp <= 0xffff) { return String.valueOf((char) cp); }
+        char high = (char) (0xd800 + ((cp - 0x10000) >> 10));
+        char low = (char) (0xdc00 + ((cp - 0x10000) & 0x3ff));
+        return new String(new char[] { high, low });
     }
 
     public void commandAction(Command c, Displayable d)

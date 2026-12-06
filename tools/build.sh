@@ -77,7 +77,7 @@ esac
 # Single source of truth for the released version. .github/workflows/build.yml
 # reads this line and refuses to publish if it disagrees with the git tag, so a
 # mistyped tag cannot ship a JAD whose MIDlet-Version is wrong.
-AppVersion="0.2.17"
+AppVersion="0.2.18"
 AppVendor="resymbian"
 
 if [ "$Target" = tg ]; then
@@ -402,6 +402,16 @@ generate_sources "$boot_mode" "$buildid"
 
 # -- 1. compile -------------------------------------------------------------
 step "javac -source 1.3 -target 1.1"
+stub_dir="$(dirname "$classdir")/stubs"
+if [ -d "tools/stubs" ]; then
+    mkdir -p "$stub_dir"
+    find "tools/stubs" -name '*.java' > "$stub_dir/stub-sources.txt"
+    if [ -s "$stub_dir/stub-sources.txt" ]; then
+        "$JDK8_JAVAC" -source 1.3 -target 1.1 -bootclasspath "$boot_cp" \
+            -encoding UTF-8 -d "$stub_dir" "@$stub_dir/stub-sources.txt" >/dev/null 2>&1 || true
+        boot_cp="$stub_dir:$boot_cp"
+    fi
+fi
 src_list=$(java_sources src generated)
 count=$(grep -c . "$src_list" || true)
 if [ "${count:-0}" -eq 0 ]; then bad "no sources under src/"; exit 1; fi

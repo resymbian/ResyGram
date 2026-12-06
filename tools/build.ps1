@@ -91,7 +91,7 @@ $ErrorActionPreference = "Stop"
 # Single source of truth for the released version. .github/workflows/build.yml
 # reads this line and refuses to publish if it disagrees with the git tag, so a
 # mistyped tag cannot ship a JAD whose MIDlet-Version is wrong.
-$AppVersion = "0.2.17"
+$AppVersion = "0.2.18"
 $AppVendor  = "resymbian"
 
 $MidletClass = @{
@@ -509,6 +509,18 @@ Write-GeneratedSources $bootMode $buildId
 
 # -- 1. compile -------------------------------------------------------------
 Write-Step "javac -source 1.3 -target 1.1"
+$stubSrcDir = "tools/stubs"
+if (Test-Path $stubSrcDir) {
+    $stubOutDir = Join-Path $buildDir "stubs"
+    New-Item -ItemType Directory -Force -Path $stubOutDir | Out-Null
+    $stubFiles = Get-ChildItem -Path $stubSrcDir -Recurse -Filter *.java | ForEach-Object { $_.FullName }
+    if ($stubFiles) {
+        $stubList = Join-Path $buildDir "stub-sources.txt"
+        $stubFiles | Set-Content -Path $stubList -Encoding UTF8
+        & $Jdk8Javac -source 1.3 -target 1.1 -bootclasspath $bootCp -encoding UTF8 -d $stubOutDir "@$stubList" 2>&1 | Out-Null
+        $bootCp = "$stubOutDir;$bootCp"
+    }
+}
 $srcFiles = Get-JavaSources @("src", "generated")
 if ($srcFiles.Count -eq 0) { Write-Bad "no sources under src/"; exit 1 }
 $listFile = Join-Path $buildDir "sources.txt"
