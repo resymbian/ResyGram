@@ -562,7 +562,7 @@ public final class Telegram
                 int attempt = 0;
                 try
                 {
-                    while (reconnectAllowed(token))
+                    while (reconnectAllowed(token) && attempt < 2)
                     {
                         if (!immediate || attempt > 0)
                         {
@@ -582,6 +582,10 @@ public final class Telegram
                             Diag.warn("reconnect failed: " + e.getMessage());
                             attempt++;
                         }
+                    }
+                    if (reconnectAllowed(token))
+                    {
+                        setConnectionState(OFFLINE, 0, "tap Reconnect");
                     }
                 }
                 finally
