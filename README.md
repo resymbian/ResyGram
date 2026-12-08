@@ -1,8 +1,8 @@
 <h1 align="center">ResyGram</h1>
 
 <p align="center">
-  <strong>Telegram for legacy Java phones, rebuilt for everyday use.</strong><br>
-  A direct-to-server MTPROTO client for MIDP 2.0 / CLDC 1.1 handsets — no relay, no web wrapper.
+  <strong>Telegram for legacy Java / Symbian phones (MIDP 2.0 / CLDC 1.1).</strong><br>
+  Direct MTProto connection — no proxy or relay required.
 </p>
 
 <p align="center">
@@ -10,14 +10,18 @@
   <a href="LICENSE"><img alt="License: WTFPL" src="https://img.shields.io/badge/license-WTFPL-1769aa"></a>
 </p>
 
-ResyGram is a new client in the [resymbian](https://github.com/resymbian) family,
-started from the excellent [J2MEgram](https://github.com/smbdsbrain/J2MEgram) by
-smbdsbrain (WTFPL) and developed from there. The protocol stack, the crypto and
-the RMS stores come from that codebase; the name, the identity, the packaging and
-what this project does next are its own.
+## How to install
 
-First target: the **Nokia E51 (RM-244, S60 3rd)**, because that is the handset this
-was built against. Anything with MIDP 2.0 and a socket should have a chance.
+1. **Install ResyGram:** Download `ResyGram-<version>.jar` from [Releases](../../releases), copy it to your phone (USB, Bluetooth, or memory card), and open it from the File Manager. *(If you install via browser/OTA, put the `.jad` and `.jar` in the same folder and open the `.jad`.)*
+2. **Background notifications (optional):** Install [NotiHelper](https://github.com/resymbian/NotiHelper) (`NotiHelper.sisx`) and launch it. This requires a hacked Symbian phone (RomPatcher / installserver — we'll document how to hack Symbian on our website soon).
+
+---
+
+## Technical details & features
+
+ResyGram is a client in the [resymbian](https://github.com/resymbian) family,
+started from [J2MEgram](https://github.com/smbdsbrain/J2MEgram) by
+smbdsbrain (WTFPL) and developed from there. First target: the **Nokia E51 (RM-244, S60 3rd)**.
 
 ## Why another one
 

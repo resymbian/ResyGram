@@ -194,8 +194,13 @@ public class SetupScreen extends SoftKeyCanvas
         catch (Throwable ignored) { }
 
         if (handleSoftKeys(keyCode, action)) { return; }
-        if (action == FIRE || keyCode == KEY_NUM5
-                || keyCode == 10 || keyCode == 13)
+        // On S60 / E-series keypads, KEY_NUM5 (53) also maps to Canvas.FIRE.
+        // When an editable field is active, let '5' reach typedText() instead
+        // of triggering the primary command.
+        boolean primaryKey = (keyCode == 10 || keyCode == 13)
+                || (action == FIRE && (!hasField || keyCode != KEY_NUM5))
+                || (!hasField && keyCode == KEY_NUM5);
+        if (primaryKey)
         {
             runPrimary();
             return;
