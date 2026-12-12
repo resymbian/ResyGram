@@ -22,12 +22,23 @@ public final class VideoPlayerScreen extends SoftKeyCanvas
         void onVideoExternal(String url);
     }
 
+    /** What the local server has delivered so far; lets the status say why. */
+    public interface Progress
+    {
+        long bytesServed();
+        String lastError();
+    }
+
+    /** Seconds without playback before the status stops saying "buffering". */
+    private static final int STALL_SECONDS = 30;
+
     private final Font font = Font.getFont(
             Font.FACE_PROPORTIONAL, Font.STYLE_PLAIN, Font.SIZE_SMALL);
     private final Metrics metrics = new Metrics();
     private final String url;
     private final String title;
     private final Listener listener;
+    private final Progress progress;
     private Theme theme;
 
     private final Command cmdExternal = new Command("External", Command.SCREEN, 1);
@@ -39,11 +50,13 @@ public final class VideoPlayerScreen extends SoftKeyCanvas
     private volatile String status = "Buffering stream...";
     private volatile boolean playing;
     private volatile boolean closed;
+    private volatile boolean failed;
     private int volume = 80;
 
     public VideoPlayerScreen(Theme theme, String url, String title,
-                             Listener listener)
+                             Listener listener, Progress progress)
     {
+        this.progress = progress;
         this.theme = theme == null ? Theme.byId(Theme.DARK) : theme;
         this.url = url;
         this.title = title == null ? "Video" : title;
@@ -57,10 +70,50 @@ public final class VideoPlayerScreen extends SoftKeyCanvas
         closed = false;
         status = "Buffering stream...";
         repaint();
+        failed = false;
         new Thread(new Runnable()
         {
             public void run() { open(); }
         }).start();
+        new Thread(new Runnable()
+        {
+            public void run() { watch(); }
+        }).start();
+    }
+
+    /**
+     * Keep the status honest while the player opens. createPlayer and realize
+     * block with no way to report progress, so this reads what the local server
+     * has actually sent: a number that moves means the stream is alive, a
+     * number that does not says where to look.
+     */
+    private void watch()
+    {
+        int seconds = 0;
+        while (!closed && !playing && !failed)
+        {
+            try { Thread.sleep(1000); } catch (InterruptedException ignored) { }
+            if (closed || playing || failed) { return; }
+            seconds++;
+            long got = progress == null ? 0 : progress.bytesServed();
+            String error = progress == null ? null : progress.lastError();
+            if (error != null)
+            {
+                status = "Download failed (use External)";
+            }
+            else if (seconds >= STALL_SECONDS)
+            {
+                status = got == 0
+                        ? "Player asked for no data (use External)"
+                        : "Stalled at " + (got / 1024) + " KB (use External)";
+            }
+            else
+            {
+                status = got == 0 ? "Opening stream... " + seconds + "s"
+                        : "Buffering... " + (got / 1024) + " KB";
+            }
+            repaint();
+        }
     }
 
     private void open()
@@ -111,6 +164,7 @@ public final class VideoPlayerScreen extends SoftKeyCanvas
         }
         catch (Throwable ex)
         {
+            failed = true;
             closePlayer(created);
             if (!closed)
             {

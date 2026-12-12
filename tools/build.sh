@@ -77,7 +77,7 @@ esac
 # Single source of truth for the released version. .github/workflows/build.yml
 # reads this line and refuses to publish if it disagrees with the git tag, so a
 # mistyped tag cannot ship a JAD whose MIDlet-Version is wrong.
-AppVersion="0.2.21"
+AppVersion="0.2.22"
 AppVendor="resymbian"
 
 if [ "$Target" = tg ]; then

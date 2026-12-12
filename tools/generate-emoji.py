@@ -50,9 +50,10 @@ def core_codepoints() -> list[int]:
     return cps[:176]
 
 
-def read_sources(path: Path) -> tuple[list[int], list[list[int]]]:
+def read_sources(path: Path) -> tuple[list[int], list[list[int]], list[int]]:
     singles: list[int] = []
     sequences: list[list[int]] = []
+    variations: list[int] = []
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.split("#", 1)[0].strip()
         if not line:
@@ -68,16 +69,30 @@ def read_sources(path: Path) -> tuple[list[int], list[list[int]]]:
         elif kind == "Q" and len(cps) > 1:
             if cps not in sequences:
                 sequences.append(cps)
+        elif kind == "V" and len(cps) == 1:
+            # A text-default symbol that is only an emoji with U+FE0F after it
+            # (a heart, a plane, a check mark). Stored as the sequence
+            # "cp FE0F", so the bare character in ordinary text stays text.
+            if cps[0] not in variations:
+                variations.append(cps[0])
         else:
             raise ValueError("bad emoji source line: %r" % raw)
-    return singles, sequences
+    return singles, sequences, variations
 
 
-def render_sheet(entries: list[list[int]], font: ImageFont.FreeTypeFont) -> Image.Image:
+def render_sheet(entries: list[list[int]], font: ImageFont.FreeTypeFont,
+                 keep: Image.Image | None = None, keep_count: int = 0) -> Image.Image:
+    """Draw the sheet. With ``keep``, the first ``keep_count`` cells are copied
+    from that sheet unchanged instead of being drawn again, so adding emoji does
+    not restyle the ones already shipped."""
     columns = 16
     rows = (len(entries) + columns - 1) // columns
     sheet = Image.new("RGBA", (columns * 16, rows * 16), (0, 0, 0, 0))
     for cell, cps in enumerate(entries):
+        if keep is not None and cell < keep_count:
+            x, y = (cell % columns) * 16, (cell // columns) * 16
+            sheet.alpha_composite(keep.crop((x, y, x + 16, y + 16)), (x, y))
+            continue
         text = "".join(chr(cp) for cp in cps)
         tile = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
         draw = ImageDraw.Draw(tile)
@@ -156,12 +171,16 @@ def main() -> None:
                         help="NotoColorEmoji bitmap strike size")
     parser.add_argument("--sources", type=Path,
                         default=ROOT / "tools" / "emoji-sources.txt")
+    parser.add_argument("--extend", action="store_true",
+                        help="keep the shipped sprites: copy the existing cells "
+                             "from res/emoji_ext.png, draw only new entries and "
+                             "leave res/emoji.png untouched")
     args = parser.parse_args()
 
     font = ImageFont.truetype(str(args.font), args.font_size)
     core = core_codepoints()
     core_set = set(core)
-    source_singles, source_sequences = read_sources(args.sources)
+    source_singles, source_sequences, source_variations = read_sources(args.sources)
     ext_singles = [cp for cp in source_singles if cp not in core_set]
 
     sequence_entries: list[tuple[list[int], int]] = []
@@ -170,12 +189,23 @@ def main() -> None:
         sequence_entries.append((cps, EXT_BASE + len(ext_entries)))
         ext_entries.append(cps)
 
-    core_sheet = render_sheet([[cp] for cp in core], font)
-    ext_sheet = render_sheet(ext_entries, font)
+    # Variation sequences go last, so every cell number that already shipped
+    # stays where it is.
+    shipped = len(ext_entries)
+    for cp in source_variations:
+        sequence_entries.append(([cp, 0xFE0F], EXT_BASE + len(ext_entries)))
+        ext_entries.append([cp])
+
     out_core = ROOT / "res" / "emoji.png"
     out_ext = ROOT / "res" / "emoji_ext.png"
+    keep = None
+    if args.extend:
+        keep = Image.open(out_ext).convert("RGBA")
+    core_sheet = render_sheet([[cp] for cp in core], font)
+    ext_sheet = render_sheet(ext_entries, font, keep, shipped if keep else 0)
     out_core.parent.mkdir(parents=True, exist_ok=True)
-    save_sheet(core_sheet, out_core)
+    if not args.extend:
+        save_sheet(core_sheet, out_core)
     save_sheet(ext_sheet, out_ext)
 
     java = ROOT / "src" / "tg" / "ui" / "EmojiData.java"

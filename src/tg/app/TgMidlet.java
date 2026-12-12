@@ -13031,6 +13031,10 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
                 }
                 restoreScreen(chatScreen);
             }
+        }, new VideoPlayerScreen.Progress()
+        {
+            public long bytesServed() { return VideoStreamer.bytesServed(); }
+            public String lastError() { return VideoStreamer.lastError(); }
         });
         pushScreen(playerScreen);
         playerScreen.start();

@@ -113,20 +113,29 @@ public final class EmojiText
             if (next <= at) { next = at + 1; }
             int cp = codePoint(text, at, n);
             int packed = matchSequence(text, at, n);
-            int cell = packed >= 0 ? packed & 0xffff : find(cp);
-            if (cell >= 0)
+            boolean joined = packed < 0 && cp >= 0x80;
+            String flag = joined ? flagLetters(text, at, next) : null;
+            int parts = (joined && flag == null)
+                    ? spriteParts(text, at, next) : 0;
+            if (packed >= 0)
             {
-                Image sprites = sheetFor(cell);
                 x = flush(g, text, runStart, at, x, y, font);
                 runStart = -1;
-                if (sprites != null)
-                {
-                    int local = cell >= EmojiData.EXT_BASE
-                            ? cell - EmojiData.EXT_BASE : cell;
-                    g.drawRegion(sprites, (local & 15) * GLYPH, (local >> 4) * GLYPH,
-                            GLYPH, GLYPH, 0, x, y, Graphics.TOP | Graphics.LEFT);
-                }
-                x += GLYPH;
+                x = drawSprite(g, packed & 0xffff, x, y);
+            }
+            else if (flag != null)
+            {
+                x = flush(g, text, runStart, at, x, y, font);
+                runStart = -1;
+                g.setFont(font);
+                g.drawString(flag, x, y, Graphics.TOP | Graphics.LEFT);
+                x += font.stringWidth(flag);
+            }
+            else if (parts > 0)
+            {
+                x = flush(g, text, runStart, at, x, y, font);
+                runStart = -1;
+                x = drawParts(g, text, at, next, x, y);
             }
             else if (isEmoji(cp))
             {
@@ -144,6 +153,91 @@ public final class EmojiText
             at = next;
         }
         flush(g, text, runStart, n, x, y, font);
+    }
+
+    /** Draw one 16x16 sprite cell; the advance is kept even if the sheet is missing. */
+    private static int drawSprite(Graphics g, int cell, int x, int y)
+    {
+        Image sprites = sheetFor(cell);
+        if (sprites != null)
+        {
+            int local = cell >= EmojiData.EXT_BASE ? cell - EmojiData.EXT_BASE : cell;
+            g.drawRegion(sprites, (local & 15) * GLYPH, (local >> 4) * GLYPH,
+                    GLYPH, GLYPH, 0, x, y, Graphics.TOP | Graphics.LEFT);
+        }
+        return x + GLYPH;
+    }
+
+    /** Most sprites drawn side by side for one joined sequence (a family is 3-4). */
+    private static final int MAX_PARTS = 4;
+
+    private static boolean isJoiner(int cp)
+    {
+        return cp == 0x200d || cp == 0xfe0f || cp == 0x20e3
+                || (cp >= 0x1f3fb && cp <= 0x1f3ff);
+    }
+
+    /**
+     * Sprites in the token {@code [at, next)}, ignoring joiners, variation
+     * selectors and tone modifiers. A joined sequence that has no sprite of its
+     * own (a rainbow flag, a family not on the sheet) is drawn as its parts one
+     * after another, which reads correctly where drawing only the first part
+     * did not. Zero means the token has nothing to draw.
+     */
+    private static int spriteParts(String text, int at, int next)
+    {
+        int count = 0;
+        int p = at;
+        while (p < next && count < MAX_PARTS)
+        {
+            int cp = codePoint(text, p, next);
+            if (cp < 0) { break; }
+            if (!isJoiner(cp) && find(cp) >= 0) { count++; }
+            p += cp > 0xffff ? 2 : 1;
+        }
+        return count;
+    }
+
+    private static int drawParts(Graphics g, String text, int at, int next,
+                                 int x, int y)
+    {
+        int drawn = 0;
+        int p = at;
+        while (p < next && drawn < MAX_PARTS)
+        {
+            int cp = codePoint(text, p, next);
+            if (cp < 0) { break; }
+            if (!isJoiner(cp))
+            {
+                int cell = find(cp);
+                if (cell >= 0)
+                {
+                    x = drawSprite(g, cell, x, y);
+                    drawn++;
+                }
+            }
+            p += cp > 0xffff ? 2 : 1;
+        }
+        return x;
+    }
+
+    /**
+     * Two regional indicators with no sprite of their own are a country flag.
+     * Show the letters ("ES"), which is what a font without flags does and
+     * what a reader can still use; null when this token is not such a pair.
+     */
+    private static String flagLetters(String text, int at, int next)
+    {
+        if (next - at != 4) { return null; }
+        int first = codePoint(text, at, next);
+        int second = codePoint(text, at + 2, next);
+        if (first < 0x1f1e6 || first > 0x1f1ff
+                || second < 0x1f1e6 || second > 0x1f1ff)
+        {
+            return null;
+        }
+        return "" + (char) ('A' + (first - 0x1f1e6))
+                + (char) ('A' + (second - 0x1f1e6));
     }
 
     private static int flush(Graphics g, String text, int runStart, int runEnd,
@@ -185,6 +279,11 @@ public final class EmojiText
         int packed = matchSequence(text, at, end);
         if (packed >= 0) { return at + (packed >>> 16); }
         int cp = codePoint(text, at, end);
+        if (cp >= 0x1f1e6 && cp <= 0x1f1ff && at + 2 < end)
+        {
+            int second = codePoint(text, at + 2, end);
+            if (second >= 0x1f1e6 && second <= 0x1f1ff) { return at + 4; }
+        }
         int next = baseEnd(text, at, end, cp);
         // A compact client renders a ZWJ sequence as its first useful base, so
         // the whole sequence is one token. Plain text keeps its own boundary -
@@ -199,7 +298,14 @@ public final class EmojiText
         int packed = matchSequence(text, at, end);
         if (packed >= 0) { return GLYPH; }
         int cp = codePoint(text, at, end);
-        if (find(cp) >= 0) { return GLYPH; }
+        // ASCII is never an emoji by itself (keycaps were matched above), and
+        // it is nearly every character laid out: skip the sequence machinery.
+        if (cp < 0x80) { return font.charWidth(text.charAt(at)); }
+        int tokenEnd = tokenEnd(text, at, end);
+        String flag = flagLetters(text, at, tokenEnd);
+        if (flag != null) { return font.stringWidth(flag); }
+        int parts = spriteParts(text, at, tokenEnd);
+        if (parts > 0) { return parts * GLYPH; }
         if (isEmoji(cp)) { return font.stringWidth(fallback(cp)); }
         int plainEnd = baseEnd(text, at, end, cp);
         // charWidth for the ordinary single-character case. Every other path

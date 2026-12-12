@@ -28,6 +28,7 @@ public final class PhotoStreamTest implements Test
         advertisedBound();
         cdnRedirect();
         documentOffset();
+        documentUnalignedOffset();
     }
 
     private static void chunkedEof() throws Exception
@@ -152,6 +153,52 @@ public final class PhotoStreamTest implements Test
         System.arraycopy(content, start, expected, 0, expected.length);
         Assert.bytesEqual("offset stream bytes", expected, read);
         in.close();
+    }
+
+    /**
+     * A media player seeks to any byte, but upload.getFile only takes aligned
+     * offsets (the Script source rejects anything else). The stream must ask
+     * for the boundary below the requested byte and drop the extra bytes.
+     */
+    private static void documentUnalignedOffset() throws Exception
+    {
+        int[] starts = { 40000, 1, 1048576 - 1000, 32767, 32769 };
+        byte[] content = new byte[1100000];
+        for (int i = 0; i < content.length; i++) { content[i] = (byte) (i * 31); }
+        for (int k = 0; k < starts.length; k++)
+        {
+            int start = starts[k];
+            Script source = new Script(content);
+            DocumentRef document = new DocumentRef();
+            document.id = 41;
+            document.accessHash = 42;
+            document.fileReference = new byte[] { 4 };
+            document.dcId = 2;
+            document.size = content.length;
+            document.mimeType = "video/mp4";
+            PhotoInputStream in = new PhotoInputStream(source, document, start,
+                    new DownloadToken());
+            Assert.equal("bytesRead before the first chunk", 0, in.bytesRead());
+            int want = content.length - start;
+            byte[] read = new byte[want];
+            int at = 0;
+            while (at < want)
+            {
+                int count = in.read(read, at, Math.min(7000, want - at));
+                if (count < 0) { break; }
+                at += count;
+            }
+            Assert.equal("unaligned " + start + " length", want, at);
+            byte[] expected = new byte[want];
+            System.arraycopy(content, start, expected, 0, want);
+            Assert.bytesEqual("unaligned " + start + " bytes", expected, read);
+            long first = ((Long) source.offsets.elementAt(0)).longValue();
+            Assert.equal("unaligned " + start + " first request",
+                    (long) (start - start % 32768), first);
+            Assert.equal("unaligned " + start + " bytesRead", want,
+                    in.bytesRead());
+            in.close();
+        }
     }
 
     private static void expectReadFailure(String name, PhotoInputStream in,

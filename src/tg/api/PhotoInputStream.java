@@ -38,6 +38,8 @@ public final class PhotoInputStream extends InputStream
     private byte[] chunk;
     private int chunkAt;
     private long offset;
+    /** Bytes at the start of the first chunk that precede the requested offset. */
+    private int leadingSkip;
     private boolean eof;
 
     PhotoInputStream(MtClient client, PhotoRef photo, PhotoSizeRef size,
@@ -108,12 +110,21 @@ public final class PhotoInputStream extends InputStream
         this.avatar = null;
         this.token = token == null ? new DownloadToken() : token;
         this.startOffset = startOffset < 0 ? 0 : startOffset;
-        offset = this.startOffset;
+        // upload.getFile only accepts an offset on a chunk boundary (a multiple
+        // of 4 KiB that does not make the chunk cross a 1 MiB edge). A media
+        // player seeks to any byte, so ask for the boundary at or below it and
+        // drop the extra leading bytes locally.
+        long aligned = this.startOffset - (this.startOffset % CHUNK);
+        offset = aligned;
+        leadingSkip = (int) (this.startOffset - aligned);
     }
 
     public int bytesRead()
     {
-        return (int) (offset - startOffset - availableInChunk());
+        // Before the first chunk arrives the aligned offset is below the
+        // requested one, which would read as a negative count.
+        long read = offset - startOffset - availableInChunk();
+        return read < 0 ? 0 : (int) read;
     }
 
     public int expectedBytes()
@@ -142,7 +153,9 @@ public final class PhotoInputStream extends InputStream
         }
         if (len == 0) { return 0; }
         checkCancelled();
-        if (chunk == null || chunkAt >= chunk.length)
+        // A loop, not an if: after dropping the leading bytes of the first
+        // chunk there can be nothing left to hand out yet.
+        while (chunk == null || chunkAt >= chunk.length)
         {
             if (eof) { return -1; }
             fetch();
@@ -199,6 +212,11 @@ public final class PhotoInputStream extends InputStream
         }
         chunk = bytes;
         chunkAt = 0;
+        if (leadingSkip > 0)
+        {
+            chunkAt = Math.min(leadingSkip, bytes.length);
+            leadingSkip = 0;
+        }
         offset += bytes.length;
         eof = bytes.length < CHUNK || (size != null && size.size > 0
                 && offset >= size.size)

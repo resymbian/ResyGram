@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.22
+
+### Fixed
+- Video no longer sits on "Buffering stream" forever. The player asks for arbitrary byte positions (often the end of the file, where an MP4 keeps its index); Telegram only serves aligned offsets, so those requests failed silently. Downloads now start on an aligned offset and skip the extra bytes, and the local server answers `bytes=a-b`, `bytes=a-` and `bytes=-n` ranges exactly (206 or 416).
+- The player shows what is happening (opening, KB received) and says so after 30 seconds without data, with the External option, instead of a fixed "Buffering".
+- About 200 more emoji render as pictures: symbols that only count as emoji with a variation selector (airplane, heart, check mark, arrows, weather, ...).
+- Flags without a picture show their country letters ("EC") and joined emoji without their own picture draw their parts side by side, instead of "[flag]" or only the first part.
+
+### Changed
+- Scrolling and repainting a chat is lighter: each bubble is measured once per repaint instead of once per line, and plain text skips the emoji sequence checks.
+
 ## 0.2.21
 
 ### Fixed

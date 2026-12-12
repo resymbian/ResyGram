@@ -206,6 +206,23 @@ public final class Phase4ContentTest implements Test
         String keycap = "#\ufe0f\u20e3";
         Assert.equal("keycap is one renderer token", keycap.length(),
                 EmojiText.nextBoundary(keycap, 0));
+        // A country with no sprite is still one token (drawn as its letters),
+        // and the next flag after it is a separate one.
+        String ecuador = "\ud83c\uddea\ud83c\udde8\ud83c\uddea\ud83c\uddf8";
+        Assert.equal("unknown flag is one renderer token", 4,
+                EmojiText.nextBoundary(ecuador, 0));
+        // Text-default symbols (airplane, heart) arrive with U+FE0F.
+        String plane = "\u2708\ufe0f";
+        Assert.equal("symbol with FE0F is one renderer token", 2,
+                EmojiText.nextBoundary(plane, 0));
+        javax.microedition.lcdui.Font font = javax.microedition.lcdui.Font
+                .getDefaultFont();
+        Assert.equal("airplane with FE0F is one sprite wide", EmojiText.GLYPH,
+                EmojiText.stringWidth(plane, font));
+        // Ecuador has no sprite and shows its letters; Spain has one.
+        Assert.equal("unknown flag shows letters, known flag a sprite",
+                font.stringWidth("EC") + EmojiText.GLYPH,
+                EmojiText.stringWidth(ecuador, font));
     }
 
     private void reactionParsing()

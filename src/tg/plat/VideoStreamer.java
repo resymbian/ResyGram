@@ -13,6 +13,7 @@ import tg.api.DownloadToken;
 import tg.api.DocumentRef;
 import tg.api.PhotoInputStream;
 import tg.api.Telegram;
+import tg.diag.Diag;
 
 /**
  * Serve one Telegram video to the phone's own player over loopback HTTP.
@@ -34,6 +35,10 @@ public final class VideoStreamer
 
     private static volatile boolean active;
     private static volatile boolean served;
+    /** Bytes written to the player so far, for the buffering status line. */
+    private static volatile long bytesServed;
+    /** Why the last request failed, or null; shown when the player stalls. */
+    private static volatile String lastError;
     private static StreamConnectionNotifier notifier;
     private static DocumentRef document;
     private static Telegram telegram;
@@ -71,6 +76,8 @@ public final class VideoStreamer
         mimeType = (mime == null || mime.length() == 0)
                 ? "video/mp4" : mime;
         served = false;
+        bytesServed = 0;
+        lastError = null;
         active = true;
         new Thread(new Runnable()
         {
@@ -95,7 +102,11 @@ public final class VideoStreamer
     }
 
     /** True when the phone actually fetched at least one byte. */
-    public static boolean wasUsed() { return served; }
+    public static boolean wasUsed() { return served || bytesServed > 0; }
+
+    public static long bytesServed() { return bytesServed; }
+
+    public static String lastError() { return lastError; }
 
     /** Kept separate so the URL can be checked without opening a socket. */
     public static String urlForPort(int port, String mime)
@@ -126,6 +137,55 @@ public final class VideoStreamer
             return start < 0 ? 0 : start;
         }
         catch (NumberFormatException bad) { return 0; }
+    }
+
+    /**
+     * Resolve a Range header against a file of {@code total} bytes.
+     *
+     * Returns {start, end, partial} with end inclusive, or null when the range
+     * cannot be satisfied (the caller answers 416). A missing or malformed
+     * header is the whole file. Handles "a-b", "a-" and the suffix form "-n":
+     * MP4 players read the end of the file with the last one to find the moov
+     * atom, and answering it with bytes from the start leaves them waiting.
+     */
+    public static long[] resolveRange(String range, long total)
+    {
+        long[] whole = new long[] { 0, total - 1, 0 };
+        if (total <= 0) { return null; }
+        if (range == null) { return whole; }
+        int equals = range.indexOf('=');
+        if (equals < 0 || !range.trim().toLowerCase().startsWith("bytes")) { return whole; }
+        String spec = range.substring(equals + 1).trim();
+        int comma = spec.indexOf(',');
+        if (comma >= 0) { spec = spec.substring(0, comma).trim(); }
+        int dash = spec.indexOf('-');
+        if (dash < 0) { return whole; }
+        String first = spec.substring(0, dash).trim();
+        String last = spec.substring(dash + 1).trim();
+        try
+        {
+            long start;
+            long end;
+            if (first.length() == 0)
+            {
+                if (last.length() == 0) { return whole; }
+                long suffix = Long.parseLong(last);
+                if (suffix <= 0) { return null; }
+                start = Math.max(0, total - suffix);
+                end = total - 1;
+            }
+            else
+            {
+                start = Long.parseLong(first);
+                if (start < 0) { return whole; }
+                if (start >= total) { return null; }
+                end = last.length() == 0 ? total - 1 : Long.parseLong(last);
+                if (end < start) { return whole; }
+                if (end > total - 1) { end = total - 1; }
+            }
+            return new long[] { start, end, 1 };
+        }
+        catch (NumberFormatException bad) { return whole; }
     }
 
     public static String header(String request, String name)
@@ -198,21 +258,33 @@ public final class VideoStreamer
         if (!isHead && !firstLine.startsWith("GET ")) { return; }
 
         long total = doc.size;
-        long start = rangeStart(header(request, "Range:"));
-        if (start <= 0 || start >= total) { start = 0; }
-        boolean partial = start > 0;
-
+        String rangeHeader = header(request, "Range:");
+        long[] range = resolveRange(rangeHeader, total);
+        Diag.info("video: " + firstLine + " range=" + rangeHeader);
         OutputStream out = connection.openOutputStream();
+        if (range == null)
+        {
+            out.write(bytes("HTTP/1.1 416 Requested Range Not Satisfiable\r\n"
+                    + "Content-Range: bytes */" + total + "\r\n"
+                    + "Content-Length: 0\r\nConnection: close\r\n\r\n"));
+            out.flush();
+            return;
+        }
+        long start = range[0];
+        long end = range[1];
+        boolean partial = range[2] != 0;
+        long length = end - start + 1;
+
         String type = mimeType == null ? "video/mp4" : mimeType;
-        StringBuffer response = new StringBuffer(160);
+        StringBuffer response = new StringBuffer(200);
         response.append(partial ? "HTTP/1.1 206 Partial Content\r\n"
                 : "HTTP/1.1 200 OK\r\n");
         response.append("Content-Type: ").append(type).append("\r\n");
-        response.append("Content-Length: ").append(total - start).append("\r\n");
+        response.append("Content-Length: ").append(length).append("\r\n");
         if (partial)
         {
             response.append("Content-Range: bytes ").append(start).append('-')
-                    .append(total - 1).append('/').append(total).append("\r\n");
+                    .append(end).append('/').append(total).append("\r\n");
         }
         response.append("Accept-Ranges: bytes\r\n");
         response.append("Connection: close\r\n\r\n");
@@ -220,24 +292,37 @@ public final class VideoStreamer
         out.flush();
         if (isHead) { return; }
 
-        PhotoInputStream stream = client.openDocument(doc, start,
-                new DownloadToken());
+        PhotoInputStream stream = null;
         try
         {
+            stream = client.openDocument(doc, start, new DownloadToken());
             byte[] buffer = new byte[8192];
-            long left = total - start;
+            long left = length;
             while (active && left > 0)
             {
                 int want = (int) Math.min((long) buffer.length, left);
                 int count = stream.read(buffer, 0, want);
                 if (count < 0) { break; }
                 out.write(buffer, 0, count);
+                out.flush();
                 left -= count;
+                bytesServed += count;
             }
-            out.flush();
             served = true;
+            if (left > 0)
+            {
+                Diag.warn("video: stream ended " + left + " bytes early");
+            }
         }
-        finally { stream.close(); }
+        catch (IOException failed)
+        {
+            // The headers are already out, so the player only sees a short
+            // body. Keep the reason for the status line and the log.
+            lastError = failed.getMessage();
+            Diag.warn("video: read failed at " + start + ": " + failed);
+            throw failed;
+        }
+        finally { if (stream != null) { stream.close(); } }
     }
 
     private static String readRequest(InputStream in) throws IOException

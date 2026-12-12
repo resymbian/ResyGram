@@ -862,6 +862,13 @@ public class ChatScreen extends Canvas
 
     protected void paint(Graphics g)
     {
+        beginBubbleMemo();
+        try { paintTranscript(g); }
+        finally { endBubbleMemo(); }
+    }
+
+    private void paintTranscript(Graphics g)
+    {
         updateMetrics();
         if (lastLayoutWidth != wrapWidth()
                 || lastThumbnailHeight != metrics.thumbnailHeight)
@@ -1152,6 +1159,15 @@ public class ChatScreen extends Canvas
      * grow, index and keep in step with the layout, and the scan is bounded by
      * the lines of one message.
      */
+    /**
+     * Left edge of the bubble that holds line {@code idx}.
+     *
+     * Measuring a bubble walks every one of its lines through the font and the
+     * emoji scanner, and paint asks once per line, so an n-line message cost
+     * n*n measurements on every repaint. During a paint the last bubble is
+     * remembered; the memo is only trusted between {@link #beginBubbleMemo} and
+     * {@link #endBubbleMemo}, since layout can change between paints.
+     */
     private int bubbleLeft(int id, int idx)
     {
         int start = idx;
@@ -1160,10 +1176,35 @@ public class ChatScreen extends Canvas
         {
             start--;
         }
+        if (bubbleMemoActive && bubbleMemoStart == start
+                && bubbleMemoOutgoing == outgoing[idx])
+        {
+            return bubbleMemoLeft;
+        }
         int width = bubbleWidth(start, bubbleEnd(idx, id));
-        return outgoing[idx] ? metrics.width - metrics.padding - width
-                             : metrics.padding;
+        int left = outgoing[idx] ? metrics.width - metrics.padding - width
+                                 : metrics.padding;
+        if (bubbleMemoActive)
+        {
+            bubbleMemoStart = start;
+            bubbleMemoOutgoing = outgoing[idx];
+            bubbleMemoLeft = left;
+        }
+        return left;
     }
+
+    private boolean bubbleMemoActive;
+    private int bubbleMemoStart = -1;
+    private boolean bubbleMemoOutgoing;
+    private int bubbleMemoLeft;
+
+    private void beginBubbleMemo()
+    {
+        bubbleMemoStart = -1;
+        bubbleMemoActive = true;
+    }
+
+    private void endBubbleMemo() { bubbleMemoActive = false; }
 
     private int bubbleWidth(int start, int end)
     {
