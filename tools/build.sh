@@ -77,7 +77,7 @@ esac
 # Single source of truth for the released version. .github/workflows/build.yml
 # reads this line and refuses to publish if it disagrees with the git tag, so a
 # mistyped tag cannot ship a JAD whose MIDlet-Version is wrong.
-AppVersion="0.2.20"
+AppVersion="0.2.21"
 AppVendor="resymbian"
 
 if [ "$Target" = tg ]; then
@@ -340,6 +340,23 @@ if [ "$BuildProfile" = desktop ]; then
     # javax.microedition and must compile here too, even though the tests never
     # instantiate them. The point is that this builds the *same* sources.
     desktop_boot=$(device_boot_classpath)
+    # Optional JSRs (JSR-135 VideoControl) live in tools/stubs and are absent
+    # from the MicroEmulator jars, so the device profile compiles them into a
+    # local stub directory. Do the same here: this profile has to build the
+    # same sources, not a subset that happens to avoid those imports.
+    desktop_stub="$desktop/stubs"
+    if [ -d "tools/stubs" ]; then
+        mkdir -p "$desktop_stub"
+        find "tools/stubs" -name '*.java' > "$desktop_stub/stub-sources.txt"
+        if [ -s "$desktop_stub/stub-sources.txt" ]; then
+            if ! "$JDK8_JAVAC" -source 1.3 -target 1.1 -nowarn -bootclasspath "$desktop_boot" \
+                    -encoding UTF-8 -d "$desktop_stub" "@$desktop_stub/stub-sources.txt"; then
+                bad "javac (stubs) failed"
+                exit 1
+            fi
+            desktop_boot="$desktop_stub$PATHSEP$desktop_boot"
+        fi
+    fi
 
     step "desktop :: generated sources"
     generate_sources "$(boot_classpath_mode)" "$(build_id)"

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.21
+
+### Fixed
+- The newest messages are no longer clipped below the transcript: the chat now counts visible lines with the taller bubble cell height instead of the shorter chrome font.
+- Opening a chat clears its unread badge immediately, without waiting for the history request to finish.
+- Reading a chat now acknowledges the read cursor as soon as the chat is opened or the newest message is reached, so the other side sees the messages as read without the extra history round trip.
+- Own messages show delivery ticks at their right edge: one grey tick when sent, two blue ticks once the other side has read them. The old "[read]" text is gone.
+- Emoji with no sprite (for example ♀, ♂, ©, ®, ™) show a short text form instead of "[emoji]".
+
 ## 0.2.16
 
 ### Added

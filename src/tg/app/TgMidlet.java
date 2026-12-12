@@ -809,6 +809,8 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
     private String updateLabel = "stopped";
     /** Incoming live messages below the viewport of the current chat. */
     private int unseenLiveMessages;
+    /** Highest id already acknowledged for the open conversation. */
+    private int openReadAckId;
     private volatile boolean draftAutosaveRunning;
 
     /** What the store already holds for {@link #composer}; same three threads. */
@@ -6913,6 +6915,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             bindOpenPeer(peer, new ThreadInfo(row.id, row.closed,
                     row.readInboxMaxId, row.unreadCount, row.title));
             rebindReadMark(peer, row.id);
+            markChatReadOnEntry(peer, row.id, row.topMessageId);
             historyPageInFlight = false;
             historyExhausted = false;
             historyForwardStalled = false;
@@ -7418,6 +7421,9 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             MemoryPressure.reserve(CHAT_OPEN_BYTES);
             bindOpenPeer(peer, null);
             rebindReadMark(peer, 0);
+            // The badge belongs to the list; entering the chat clears it now,
+            // and the acknowledgement does not wait for history to load.
+            markChatReadOnEntry(peer, 0, 0);
             historyPageInFlight = false;
             historyExhausted = false;
             historyForwardStalled = false;
@@ -7630,11 +7636,16 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         {
             public void onChatViewportChanged()
             {
-                if (screen == chatScreen && screen.isAtEnd()
-                        && unseenLiveMessages > 0)
+                if (screen == chatScreen && screen.isAtEnd())
                 {
-                    unseenLiveMessages = 0;
-                    screen.setNewMessageCount(0);
+                    if (unseenLiveMessages > 0)
+                    {
+                        unseenLiveMessages = 0;
+                        screen.setNewMessageCount(0);
+                    }
+                    // Reaching the newest message is also the moment the read
+                    // cursor may advance; markRead is deduplicated by id.
+                    markRead();
                 }
                 updateFocusCommands(screen);
                 maybeLoadHistory();
@@ -8635,7 +8646,69 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         // requestMarkRead already refuses a missing chat and a non-id, which is
         // what knownNewestId() answers when no conversation is open or the mark
         // belongs to another one.
-        requestMarkRead(openPeer, openThreadId(), knownNewestId());
+        int maxId = knownNewestId();
+        if (maxId <= openReadAckId) { return; }
+        openReadAckId = maxId;
+        requestMarkRead(openPeer, openThreadId(), maxId);
+    }
+
+    /**
+     * Entering a conversation clears its badge immediately and acknowledges
+     * the server without waiting for the history round trip.
+     *
+     * The list row is authoritative for "how much of this chat is unread", so
+     * it is cleared here rather than after a refresh: the reader has entered
+     * the chat, which is the moment the badge stops being useful to them. The
+     * history request can take seconds on GPRS and can fail entirely, and
+     * neither should leave the chat looking unread to its own reader - or,
+     * because the acknowledgement used to wait for that same response, leave
+     * the other side seeing an unread message.
+     *
+     * @param hintTopId newest message the caller already knows about (a topic
+     *                  row), or 0 to take it from the retained dialog
+     */
+    private void markChatReadOnEntry(Peer peer, int thread, int hintTopId)
+    {
+        if (peer == null) { return; }
+        int maxId = hintTopId > 0 ? hintTopId : 0;
+        if (thread == 0)
+        {
+            int at = findDialog(peer);
+            if (at >= 0)
+            {
+                Dialog dialog = dialogs[at];
+                if (dialog.topMessageId > maxId) { maxId = dialog.topMessageId; }
+                if (dialog.readInboxMaxId > maxId) { maxId = dialog.readInboxMaxId; }
+                dialog.unreadCount = 0;
+                if (maxId > dialog.readInboxMaxId)
+                {
+                    dialog.readInboxMaxId = maxId;
+                }
+            }
+        }
+        else if (topicScreen != null && topics != null
+                && samePeer(topicScreen.peer(), peer))
+        {
+            int at = TopicWindow.indexOf(topics, thread);
+            if (at >= 0)
+            {
+                ForumTopic row = topics[at];
+                if (row.topMessageId > maxId) { maxId = row.topMessageId; }
+                if (row.readInboxMaxId > maxId) { maxId = row.readInboxMaxId; }
+                row.unreadCount = 0;
+                if (maxId > row.readInboxMaxId)
+                {
+                    row.readInboxMaxId = maxId;
+                }
+            }
+        }
+        if (maxId <= 0) { return; }
+        localReads.cleared(peer, thread, maxId);
+        if (maxId > openReadAckId)
+        {
+            openReadAckId = maxId;
+            requestMarkRead(peer, thread, maxId);
+        }
     }
 
     // -------------------------------------------------------- live updates
@@ -9186,8 +9259,9 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
                 // access_hash, and the wire needs one.
                 message.peer = openPeer;
                 mergeOpenHistory(message);
-                if (!message.outgoing)
+                if (!message.outgoing && message.id > openReadAckId)
                 {
+                    openReadAckId = message.id;
                     requestMarkRead(openPeer, openThreadId(), message.id);
                 }
             }
@@ -9212,7 +9286,11 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             {
                 dialog.unreadCount = 0;
                 dialog.readInboxMaxId = Math.max(dialog.readInboxMaxId, message.id);
-                requestMarkRead(message.peer, openThreadId(), message.id);
+                if (message.id > openReadAckId)
+                {
+                    openReadAckId = message.id;
+                    requestMarkRead(message.peer, openThreadId(), message.id);
+                }
             }
             else
             {
@@ -9496,6 +9574,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
         if (!samePeer(openPeer, next) || nextThread != openThreadId())
         {
             unseenLiveMessages = 0;
+            openReadAckId = 0;
             if (chatScreen != null) { chatScreen.setNewMessageCount(0); }
         }
         scope.chatChanged(next, nextThread);
@@ -13069,7 +13148,7 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
             });
             pushScreen(preview);
 
-            worker.submit(new Worker.Task()
+            boolean submitted = worker.submit(new Worker.Task()
             {
                 public String name() { return "file.preview"; }
 
@@ -13106,6 +13185,10 @@ public class TgMidlet extends MIDlet implements CommandListener, MemoryRelief
                             + ") - press Send");
                 }
             });
+            if (!submitted)
+            {
+                preview.setStatus(name + " - press Send");
+            }
             return;
         }
 

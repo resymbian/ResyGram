@@ -359,6 +359,19 @@ public final class EmojiText
     {
         switch (cp)
         {
+            // Text-presentation symbols that have no sprite. They used to fall
+            // through to the generic "[emoji]", which told the reader nothing.
+            case 0x00a9: return "(c)";
+            case 0x00ae: return "(R)";
+            case 0x2122: return "TM";
+            case 0x2139: return "i";
+            case 0x203c: return "!!";
+            case 0x2049: return "!?";
+            case 0x2640: return "(f)";
+            case 0x2642: return "(m)";
+            case 0x3030: case 0x303d: return "~";
+            case 0x3297: return "(Congr)";
+            case 0x3299: return "(Secret)";
             case 0x1f600: case 0x1f603: case 0x1f604: case 0x1f60a: case 0x1f60c: return ":-)";
             case 0x1f601: return ":D";
             case 0x1f602: case 0x1f923: return ":'D";

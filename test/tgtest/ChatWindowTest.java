@@ -1,5 +1,8 @@
 package tgtest;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+
 import javax.microedition.lcdui.Canvas;
 
 import org.microemu.device.DeviceFactory;
@@ -47,6 +50,7 @@ public final class ChatWindowTest implements Test
         theReadersPositionSurvivesARebuild();
         prefetchMarginCrossesOnceOnTheWayUp();
         theEndIsTheConversationNotTheWindow();
+        newestLinesFitTheBody();
         liveMessageAtEndRemainsVisible();
         liveIndicatorComposesWithStatus();
         focusReachesAMessageOutsideTheWindow();
@@ -258,6 +262,30 @@ public final class ChatWindowTest implements Test
         Assert.isTrue("scrollToEnd returns to the newest message", chat.isAtEnd());
         Assert.equal("the newest message is on screen",
                 messages[0].id, bottomVisible(chat));
+    }
+
+    /**
+     * A transcript line is a text cell plus bubble padding, so it is taller
+     * than the chrome font {@link tg.ui.Metrics} measures. Counting lines with
+     * the shorter height made the screen scroll to a top that left the newest
+     * lines below the body, where the clip rectangle hid them - the one place
+     * a reader looks first.
+     */
+    private static void newestLinesFitTheBody()
+    {
+        ExposedChat chat = chat();
+        chat.resetMessages(transcript(30));
+        chat.scrollToEnd();
+
+        int visible = chat.visibleLinesForTest();
+        int cell = chat.lineHeightForTest();
+        int body = chat.bodyHeightForTest();
+        Assert.isTrue("at least one transcript line fits", visible >= 1);
+        Assert.isTrue("every visible line fits above the footer: "
+                        + visible + " x " + cell + " > " + body,
+                visible * cell <= body);
+        Assert.isTrue("the last bubble keeps clear of the footer",
+                visible * cell <= body - 2);
     }
 
     /** Jumping to a message - from a forward, or a reply - has to work anywhere. */
@@ -522,6 +550,47 @@ public final class ChatWindowTest implements Test
         void press(int keyCode) { keyPressed(keyCode); }
 
         int visible() { return getHeight() / 16; }
+
+        /** The private height a transcript cell really occupies. */
+        int lineHeightForTest()
+        {
+            return ((Integer) field("lineHeight")).intValue();
+        }
+
+        int bodyHeightForTest()
+        {
+            return ((tg.ui.Metrics) field("metrics")).bodyHeight;
+        }
+
+        /** The private line budget, which is what the clip rectangle enforces. */
+        int visibleLinesForTest()
+        {
+            try
+            {
+                Method m = ChatScreen.class.getDeclaredMethod("visibleLines",
+                        new Class[0]);
+                m.setAccessible(true);
+                return ((Integer) m.invoke(this, new Object[0])).intValue();
+            }
+            catch (Exception e)
+            {
+                throw new AssertionError("cannot call visibleLines: " + e);
+            }
+        }
+
+        private Object field(String name)
+        {
+            try
+            {
+                Field f = ChatScreen.class.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.get(this);
+            }
+            catch (Exception e)
+            {
+                throw new AssertionError("cannot read " + name + ": " + e);
+            }
+        }
 
         /** Newest message the layout actually reaches. */
         int lastLaidOutMessageId()

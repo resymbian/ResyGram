@@ -788,8 +788,9 @@ public class ChatScreen extends Canvas
 
     private String senderLine(Message m)
     {
+        // Own messages get their receipt ticks drawn at the right edge by
+        // paintReceipt, not as text here.
         String who = m.senderName();
-        if (m.outgoing && m.read) { who += " [read]"; }
         String time = DateTime.time(m.date);
         if (time.length() > 0)
         {
@@ -982,6 +983,15 @@ public class ChatScreen extends Canvas
                 }
                 EmojiText.drawString(g, s, metaX, y + textOffsetY,
                         meta[idx] ? metaFont : font);
+                if (outgoing[idx] && messageOffset == SENDER_ROW
+                        && lineMessageIds[idx] != 0)
+                {
+                    Message own = messageById(lineMessageIds[idx]);
+                    if (own != null && own.id > 0)
+                    {
+                        paintReceipt(g, y, own.read);
+                    }
+                }
             }
             y += lineHeight;
         }
@@ -992,6 +1002,32 @@ public class ChatScreen extends Canvas
                     menuOpen ? "Close" : "Options",
                     softRight == null ? "" : softRight.getLabel());
             if (menuOpen) { paintMenu(g); }
+        }
+    }
+
+    /**
+     * Delivery receipt for an own message: one tick when it reached the
+     * server, two when the other side has read it. Drawn with lines rather
+     * than a glyph, because the E51 font has no check mark. The read ticks use
+     * the accent colour so they stand out from the grey single tick.
+     */
+    private void paintReceipt(Graphics g, int y, boolean read)
+    {
+        int size = Math.max(6, metaFont.getHeight() - 4);
+        int right = metrics.width - metrics.padding - 2;
+        int top = y + (lineHeight - size) / 2;
+        int ticks = read ? 2 : 1;
+        g.setColor(read ? theme.accent : theme.secondaryText);
+        for (int t = 0; t < ticks; t++)
+        {
+            int x = right - size + t * (size / 2);
+            // Two strokes, one pixel apart, so the tick survives on a 176px screen.
+            for (int dy = 0; dy < 2; dy++)
+            {
+                g.drawLine(x, top + size / 2 + dy, x + size / 3, top + size + dy);
+                g.drawLine(x + size / 3, top + size + dy,
+                        x + size / 2 + size / 4, top + dy);
+            }
         }
     }
 
@@ -1601,10 +1637,22 @@ public class ChatScreen extends Canvas
         if (listener != null) { listener.onChatViewportChanged(); }
     }
 
+    /**
+     * Lines that fit in the transcript body.
+     *
+     * Deliberately not {@link Metrics#visibleLines()}: a line here is a text
+     * cell plus its bubble padding, which is taller than the chrome font the
+     * shared metrics measures. Using the shorter height made the screen believe
+     * it could show one or two more lines than it can, so the newest message
+     * was laid out below the body and clipped - exactly where a reader looks
+     * first. The small bottom reserve keeps the last bubble off the footer.
+     */
     private int visibleLines()
     {
         updateMetrics();
-        return metrics.visibleLines();
+        int reserve = Math.max(2, lineHeight / 4);
+        int count = (metrics.bodyHeight - reserve) / Math.max(1, lineHeight);
+        return count < 1 ? 1 : count;
     }
 
     private int maxTop()

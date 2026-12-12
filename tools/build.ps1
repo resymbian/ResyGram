@@ -91,7 +91,7 @@ $ErrorActionPreference = "Stop"
 # Single source of truth for the released version. .github/workflows/build.yml
 # reads this line and refuses to publish if it disagrees with the git tag, so a
 # mistyped tag cannot ship a JAD whose MIDlet-Version is wrong.
-$AppVersion = "0.2.20"
+$AppVersion = "0.2.21"
 $AppVendor  = "resymbian"
 
 $MidletClass = @{
@@ -438,6 +438,25 @@ if ($BuildProfile -eq 'desktop') {
     # desktop tests never instantiate them - the point of this profile is that
     # it builds the *same* sources, not a subset.
     $desktopBoot = Get-DeviceBootClassPath
+    # Optional JSRs (JSR-135 VideoControl) live in tools/stubs and are absent
+    # from the MicroEmulator jars, so the device profile compiles them into a
+    # local stub directory. Do the same here: this profile has to build the
+    # same sources, not a subset that happens to avoid those imports.
+    $desktopStubDir = Join-Path $desktopDir "stubs"
+    if (Test-Path "tools/stubs") {
+        New-Item -ItemType Directory -Force -Path $desktopStubDir | Out-Null
+        $desktopStubFiles = Get-ChildItem -Path "tools/stubs" -Recurse -Filter *.java | ForEach-Object { $_.FullName }
+        if ($desktopStubFiles) {
+            $desktopStubList = Join-Path $desktopDir "stub-sources.txt"
+            $desktopStubFiles | Set-Content -Path $desktopStubList -Encoding UTF8
+            Invoke-Checked $Jdk8Javac @(
+                "-source", "1.3", "-target", "1.1", "-nowarn",
+                "-bootclasspath", $desktopBoot,
+                "-encoding", "UTF-8", "-d", $desktopStubDir, "@$desktopStubList"
+            ) "javac (stubs)" | Out-Null
+            $desktopBoot = (@($desktopStubDir, $desktopBoot) -join $PathSep)
+        }
+    }
 
     Write-Step "desktop :: generated sources"
     Write-GeneratedSources (Get-BootClassPathMode) (Get-BuildId)
